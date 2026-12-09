@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "0.8.2"
+const version = "0.9.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -100,6 +100,7 @@ func cmdServe(args []string) {
 	fs.StringVar(&cfg.Base, "base", "", "секретный адрес, например /abc")
 	fs.StringVar(&cfg.Host, "host", "", "внешний IP для сертификата")
 	fs.StringVar(&cfg.CLI, "cli", "/usr/local/sbin/awg-cascade", "программа управления")
+	// --agent и --uplink-if нужны, пока список серверов 2 пуст: потом они берутся из exits/.
 	fs.StringVar(&cfg.Agent, "agent", "10.87.2.1:8711", "адрес агента сервера 2")
 	fs.StringVar(&cfg.ClientsIf, "clients-if", "awgclients", "туннель устройств")
 	fs.StringVar(&cfg.UplinkIf, "uplink-if", "awguplink", "туннель к серверу 2")
@@ -120,6 +121,7 @@ func cmdServe(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	go app.watchUplink(ctx)
 	srv, err := app.Server()
 	if err != nil {
 		log.Fatal(err)

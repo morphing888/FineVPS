@@ -229,7 +229,11 @@ async function refresh(force = false) {
       last = d;
       if (page !== at) return;
       if (at === "traffic") { ytData = ytData || await api("youtube"); renderTraffic(d); }
-      else renderServers(d);
+      else {
+        const x = await api("exits");
+        if (page !== at) return;
+        renderServers(d, x);
+      }
     }
   } catch (_) {
     if ($("app").hidden) return;
@@ -1142,7 +1146,11 @@ function renderRoute(d) {
   setAll("direct", bits(n.direct));
   setAll("s2", s2On ? bits(s2Bps) : "нет данных");
   setAll("online", "подключено: " + d.online);
-  setAll("s2state", d.uplink.ok ? "на связи" : "нет связи", !d.uplink.ok);
+  const s2name = d.uplink.label && d.uplink.exits > 1 ? short(d.uplink.label, 15) : "на связи";
+  setAll("s2state", d.uplink.ok ? s2name : "нет связи", !d.uplink.ok);
+  $("s2-hint").textContent = d.uplink.label && d.uplink.exits > 1
+    ? "Скорость на внешнем интерфейсе. Сейчас: " + d.uplink.label
+    : "Скорость на внешнем интерфейсе";
   const yt = ytData && ytData.mode !== "exit";
   setAll("direct-name", yt ? "российские сайты и YouTube" : "российские сайты");
   setAll("direct-short", yt ? "Россия и YouTube" : "российские сайты");
@@ -1320,16 +1328,200 @@ function hostCard(id, title, h, wanRx, wanTx, emptyText, state) {
   kids.push(up);
   box.replaceChildren(...kids);
 }
-function renderServers(d) {
+function short(t, n) { return t.length > n ? t.slice(0, n - 1) + "…" : t; }
+function renderServers(d, x) {
   const n = d.summary.now;
   hostCard("host-1", "Сервер 1", n.s1, n.s1Rx, n.s1Tx, "", ["on", "Работает"]);
-  hostCard("host-2", "Сервер 2", n.s2, n.s2Rx, n.s2Tx,
-    "Данных нет. Если сбор статистики ещё не ставился, выполни на сервере 1 команду awg-cascade agent-install.",
-    d.uplink.ok ? ["on", "На связи"] : ["off", "Нет связи"]);
+  renderExits(x);
+  const name = d.uplink.label ? "«" + d.uplink.label + "»" : "сервер 2";
   $("uplink-state").textContent = d.uplink.ok
-    ? "Связь есть, последнее рукопожатие " + ago(d.uplink.handshakeAge) + "."
-    : "Связи нет. Нажми «Переподключить сервер 2» и проверь, включён ли сервер 2.";
+    ? "Связь с " + (d.uplink.label ? "сервером " + name : "сервером 2") + " есть, последнее рукопожатие " + ago(d.uplink.handshakeAge) + "."
+    : "Связи с " + (d.uplink.label ? "сервером " + name : "сервером 2") + " нет. Нажми «Переподключить» и проверь, включён ли сервер.";
 }
+
+// ---------- выходные серверы ----------
+let exitsData = null, xaddTimer = null;
+const XADD_STEPS = ["Данные", "Настройка сервера", "Туннель", "Статистика"];
+function exitState(e) {
+  if (e.ok) return ["on", "На связи"];
+  return ["off", "Нет связи"];
+}
+function exitRow(e, total) {
+  const row = el("div", "exit" + (e.active ? " active" : ""));
+  const info = el("div"), title = el("div", "exit-title");
+  title.append(document.createTextNode(e.label));
+  if (e.active) title.append(el("span", "tag brand", "Через него идёт трафик"));
+  if (e.primary && !e.active) title.append(el("span", "tag warn", "Основной"));
+  else if (e.primary && total > 1) title.append(el("span", "tag", "Основной"));
+  const st = exitState(e);
+  title.append(el("span", "tag " + st[0], st[1]));
+  const sub = [e.ip, "SSH " + e.sshPort];
+  if (e.handshakeAge >= 0) sub.push("рукопожатие " + ago(e.handshakeAge));
+  info.append(title, el("div", "exit-sub", sub.join(" · ")));
+
+  const stats = el("div", "exit-stats");
+  const pair = (k, v) => { const p = el("span", "", k + " "); p.append(el("b", "", v)); return p; };
+  if (e.host) {
+    const h = e.host, cpu = h.load1 / Math.max(1, h.cpus);
+    stats.append(pair("Принимает", bits(e.rxBps)), pair("Отдаёт", bits(e.txBps)),
+      pair("Процессор", num(Math.min(100, cpu * 100), 0) + " %"),
+      pair("Память", num((h.memTotal - h.memAvail) / Math.max(1, h.memTotal) * 100, 0) + " %"),
+      pair("Без перезагрузки", uptime(h.uptime)));
+  } else {
+    stats.append(el("span", "", "Статистики нет. Поставить: awg-cascade agent-install " + e.id));
+  }
+
+  const act = el("div", "actions");
+  if (!e.active) act.append(btn("Переключить на него", () => exitUse(e)));
+  else if (!e.primary) act.append(btn("Сделать основным", () => exitUse(e)));
+  act.append(btn("Переименовать", () => exitRename(e)), btn("Переподключить", () => exitReconnect(e)));
+  const del = btn("Удалить", () => exitDelete(e));
+  del.classList.add("danger");
+  if (total < 2) { del.disabled = true; del.title = "Это единственный сервер 2. Сначала добавь другой"; }
+  act.append(del);
+  info.append(stats);
+  row.append(info, act);
+  return row;
+}
+function renderExits(x) {
+  exitsData = x;
+  const box = $("exits");
+  if (!x.items.length) {
+    box.replaceChildren(el("p", "empty", "Сервер 2 ещё не подключён."));
+  } else {
+    box.replaceChildren(...x.items.map(e => exitRow(e, x.items.length)));
+  }
+  $("xadd-open").disabled = !x.items.length || x.items.length >= x.max;
+  $("auto-tag").className = "tag " + (x.auto ? "on" : "off");
+  $("auto-tag").textContent = x.auto ? "Включено" : "Выключено";
+  $("auto-btn").textContent = x.auto ? "Выключить" : "Включить";
+  $("auto-hint").textContent = x.items.length > 1
+    ? "Если сервер, через который идёт трафик, не отвечает около минуты, трафик перейдёт на другой. Когда основной сервер снова ответит, трафик вернётся на него."
+    : "Нужно хотя бы два сервера: если сервер, через который идёт трафик, не отвечает около минуты, трафик перейдёт на другой.";
+  const ev = x.events || [];
+  $("exit-events").hidden = !ev.length;
+  $("exit-events-list").replaceChildren(...ev.map(e => {
+    const li = el("li"), t = el("time", "", new Date(e.t * 1000).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }));
+    li.append(t, document.createTextNode(e.text));
+    return li;
+  }));
+}
+async function exitDo(path, opt, okText) {
+  try { await api(path, opt); toast(okText); }
+  catch (e) { toast(e.message); }
+  refresh();
+}
+async function exitUse(e) {
+  const title = e.active ? "Сделать «" + e.label + "» основным?" : "Переключить на «" + e.label + "»?";
+  const text = e.active
+    ? "Трафик уже идёт через этот сервер. Автопереключение будет возвращать трафик на него."
+    : "Зарубежный трафик всех устройств пойдёт через этот сервер, он станет основным. Открытые соединения переподключатся.";
+  if (!await confirmBox(title, text, e.active ? "Сделать основным" : "Переключить")) return;
+  exitDo("exits/" + e.id + "/use", { method: "POST" }, "Трафик идёт через «" + e.label + "»");
+}
+async function exitReconnect(e) {
+  const text = e.active ? "Зарубежные сайты на устройствах пропадут на несколько секунд." : "Трафик через этот сервер сейчас не идёт, устройства ничего не заметят.";
+  if (!await confirmBox("Переподключить «" + e.label + "»?", text, "Переподключить")) return;
+  toast("Переподключаю…");
+  exitDo("exits/" + e.id + "/reconnect", { method: "POST" }, "Связь с «" + e.label + "» восстановлена");
+}
+async function exitDelete(e) {
+  const text = "С сервера будет снят туннель каскада и закрыт вход для сервера 1." +
+    (e.active ? " Трафик сначала перейдёт на другой сервер." : "");
+  if (!await confirmBox("Удалить «" + e.label + "»?", text, "Удалить")) return;
+  toast("Удаляю…");
+  exitDo("exits/" + e.id, { method: "DELETE" }, "Сервер «" + e.label + "» удалён");
+}
+let renameId = null;
+function exitRename(e) {
+  renameId = e.id;
+  $("rename-input").value = e.label;
+  $("rename-error").hidden = true;
+  $("rename-dialog").showModal();
+  $("rename-input").select();
+}
+$("rename-cancel").onclick = () => $("rename-dialog").close();
+$("rename-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const err = $("rename-error");
+  err.hidden = true;
+  try {
+    await api("exits/" + renameId + "/rename", { method: "POST", body: { label: $("rename-input").value } });
+    $("rename-dialog").close();
+    toast("Название сохранено");
+    refresh();
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+};
+$("auto-btn").onclick = async ev => {
+  if (!exitsData) return;
+  const on = !exitsData.auto;
+  ev.target.disabled = true;
+  await exitDo("exits/auto", { method: "POST", body: { on } }, on ? "Автопереключение включено" : "Автопереключение выключено");
+  ev.target.disabled = false;
+};
+
+function xaddShow(run) { $("xadd-form").hidden = run; $("xadd-run").hidden = !run; }
+function renderXadd(j) {
+  const step = j.step || 0, done = !j.running;
+  $("xadd-steps").replaceChildren(...XADD_STEPS.map((name, i) => {
+    const n = i + 1;
+    const cls = done && !j.failed ? "done" : n < step ? "done" : n === step && !done ? "now" : "";
+    return el("li", cls, name);
+  }));
+  const log = j.log || [];
+  $("xadd-log").textContent = log.join("\n");
+  $("xadd-log").hidden = !log.length;
+  $("xadd-log").scrollTop = $("xadd-log").scrollHeight;
+  if (j.running) {
+    $("xadd-run-title").textContent = "Подключаю сервер";
+    $("xadd-run-text").textContent = "Обычно это занимает несколько минут. Окно можно закрыть: подключение продолжится.";
+  } else if (j.failed) {
+    $("xadd-run-title").textContent = "Сервер не добавлен";
+    $("xadd-run-text").textContent = j.error || "Подробности ниже";
+  } else {
+    $("xadd-run-title").textContent = "Сервер добавлен";
+    $("xadd-run-text").textContent = "Чтобы пустить трафик через него, нажми «Переключить на него» в списке серверов.";
+  }
+  $("xadd-back").hidden = !j.failed || j.running;
+}
+async function pollXadd() {
+  clearTimeout(xaddTimer);
+  xaddTimer = null;
+  let x;
+  try { x = await api("exits"); } catch (_) { xaddTimer = setTimeout(pollXadd, 2000); return; }
+  renderXadd(x.job);
+  if (x.job.running) xaddTimer = setTimeout(pollXadd, 1500);
+  else if (page === "servers") refresh();
+}
+$("xadd-open").onclick = async () => {
+  $("xadd-error").hidden = true;
+  const x = exitsData || await api("exits");
+  if (x.job && x.job.running) { xaddShow(true); renderXadd(x.job); $("xadd-dialog").showModal(); pollXadd(); return; }
+  $("xadd-form").reset();
+  $("xadd-port").value = 22;
+  xaddShow(false);
+  $("xadd-dialog").showModal();
+  $("xadd-ip").focus();
+};
+$("xadd-cancel").onclick = () => $("xadd-dialog").close();
+$("xadd-close").onclick = () => $("xadd-dialog").close();
+$("xadd-back").onclick = () => { $("xadd-pass").value = ""; xaddShow(false); $("xadd-pass").focus(); };
+$("xadd-dialog").addEventListener("close", () => { clearTimeout(xaddTimer); xaddTimer = null; refresh(); });
+$("xadd-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const err = $("xadd-error");
+  err.hidden = true;
+  try {
+    await api("exits", { method: "POST", body: {
+      ip: $("xadd-ip").value.trim(), port: Number($("xadd-port").value),
+      password: $("xadd-pass").value, label: $("xadd-label").value,
+    } });
+    $("xadd-pass").value = "";
+    xaddShow(true);
+    renderXadd({ running: true, step: 1, log: [] });
+    pollXadd();
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+};
 
 // ---------- страница YouTube ----------
 const MARK = { good: ["on", "Помогло"], bad: ["off", "Не помогло"] };
@@ -1556,9 +1748,10 @@ $("btn-check").onclick = async ev => {
 };
 $("btn-reconnect").onclick = async ev => {
   const b = ev.target;
-  if (!await confirmBox("Переподключить сервер 2?", "Зарубежные сайты на устройствах пропадут на несколько секунд.", "Переподключить")) return;
+  const name = last && last.uplink && last.uplink.label ? "«" + last.uplink.label + "»" : "сервер 2";
+  if (!await confirmBox("Переподключить " + name + "?", "Зарубежные сайты на устройствах пропадут на несколько секунд.", "Переподключить")) return;
   b.disabled = true;
-  try { await api("reconnect", { method: "POST" }); toast("Связь с сервером 2 восстановлена"); refresh(); }
+  try { await api("reconnect", { method: "POST" }); toast("Связь восстановлена"); refresh(); }
   catch (e) { toast(e.message); }
   b.disabled = false;
 };

@@ -27,7 +27,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -131,6 +130,8 @@ type App struct {
 	cliMu    sync.Mutex
 	setupMu  sync.Mutex
 	job      setupJob
+	exitJob  setupJob
+	uplinkIf string // туннель активного сервера 2, который видел Telegram proxy
 	tg       *tgproxy.Service
 }
 
@@ -211,6 +212,13 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /traffic", a.auth(a.traffic))
 	api.HandleFunc("POST /check", a.auth(a.check))
 	api.HandleFunc("POST /reconnect", a.auth(a.reconnect))
+	api.HandleFunc("GET /exits", a.auth(a.exitsGet))
+	api.HandleFunc("POST /exits", a.auth(a.exitAdd))
+	api.HandleFunc("POST /exits/auto", a.auth(a.exitAuto))
+	api.HandleFunc("POST /exits/{id}/use", a.auth(a.exitUse))
+	api.HandleFunc("POST /exits/{id}/reconnect", a.auth(a.exitReconnect))
+	api.HandleFunc("POST /exits/{id}/rename", a.auth(a.exitRename))
+	api.HandleFunc("DELETE /exits/{id}", a.auth(a.exitDelete))
 	api.HandleFunc("POST /password", a.auth(a.password))
 	api.HandleFunc("GET /youtube", a.auth(a.youtube))
 	api.HandleFunc("POST /youtube/mode", a.auth(a.youtubeMode))
@@ -569,16 +577,16 @@ func (a *App) traffic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) uplinkState() map[string]any {
-	age := int64(-1)
-	out, err := exec.Command(a.cfg.AWG, "show", a.cfg.UplinkIf, "latest-handshakes").Output()
-	if err == nil {
-		if f := strings.Fields(string(out)); len(f) == 2 {
-			if t, err := strconv.ParseInt(f[1], 10, 64); err == nil && t > 0 {
-				age = time.Now().Unix() - t
-			}
+	age := handshakeAge(a.cfg.AWG, a.col.activeIface(), time.Now())
+	s := readExits(a.cfg.State)
+	label, count := "", len(s.Items)
+	for _, e := range s.Items {
+		if e.ID == s.Active {
+			label = e.Label
 		}
 	}
-	return map[string]any{"handshakeAge": age, "ok": age >= 0 && age < 200}
+	return map[string]any{"handshakeAge": age, "ok": age >= 0 && age < 200, "label": label,
+		"exits": count, "primary": s.Primary == s.Active || count == 0}
 }
 
 func (a *App) check(w http.ResponseWriter, r *http.Request) {

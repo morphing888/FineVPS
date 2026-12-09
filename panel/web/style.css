@@ -193,6 +193,26 @@ td.num, th.num { text-align: right; }
 .host-rows { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--muted); margin-top: 10px; }
 .host-rows b { color: var(--ink); font-weight: 600; }
 .buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+h3 { font-size: 14px; font-weight: 700; margin: 0; }
+.exits { display: grid; margin: 10px -8px 0; }
+.exit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 18px; align-items: center; padding: 12px 8px; border-radius: var(--r-card); }
+.exit-stats { margin-top: 6px; }
+.exit + .exit { border-top: 1px solid var(--line); }
+.exit.active { background: var(--brand-tint); border-top-color: transparent; }
+.exit.active + .exit { border-top-color: transparent; }
+.exit-title { font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.exit-sub { color: var(--dim); font-size: 12.5px; margin-top: 2px; }
+.exit-stats { display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.exit-stats b { color: var(--ink); font-weight: 600; }
+.auto-row { display: flex; justify-content: space-between; align-items: center; gap: 18px; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 14px; }
+.auto-row .hint { margin-bottom: 0; max-width: 72ch; }
+.auto-side { display: flex; gap: 8px; align-items: center; flex: none; }
+.events { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.events ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; color: var(--soft); }
+.events time { color: var(--dim); margin-right: 8px; white-space: nowrap; }
+dialog.wide-dialog { width: min(520px, calc(100vw - 32px)); }
+dialog input + label, dialog .hint + label { margin-top: 12px; }
+.dialog-buttons { justify-content: flex-end; margin-top: 16px; }
 .checks { list-style: none; margin: 14px 0 0; padding: 0; font-size: 13.5px; }
 .checks li { padding: 2px 0; }
 .checks li::before { font-weight: 700; margin-right: 8px; }
@@ -236,6 +256,10 @@ dialog h2 { font-size: 18px; margin: 0 0 12px; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .route-wide { display: none !important; }
   .route-tall { display: block !important; }
+  .exit { grid-template-columns: minmax(0, 1fr); }
+  .exit .actions { justify-content: flex-start; }
+  .auto-row { flex-direction: column; align-items: stretch; }
+  .card-head:has(#xadd-open) { flex-direction: column; }
 }
 @media (max-width: 480px) {
   .side { padding-left: 4px; padding-right: 4px; }

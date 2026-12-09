@@ -7,13 +7,15 @@
 #
 # Запускается только на сервере 1: сервер 2 настраивается по SSH.
 # Пароль сервера 2 вводится прямо в ssh, программа его не видит и не хранит.
+# Серверов 2 (выходных) может быть несколько: туннели ко всем подняты, трафик идёт
+# через один, активный. Переключение меняет одну строку маршрута.
 #
 # Схема разделения трафика и генерация параметров маскировки основаны на проекте
 # bivlked/amneziawg-installer (MIT, (c) 2025-2026 Ivan Bondarev).
 set -euo pipefail
 umask 077
 
-VERSION="0.8.2"
+VERSION="0.9.0"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -27,14 +29,17 @@ RU_URLS="${AWGC_RU_URLS:-https://www.ipdeny.com/ipblocks/data/aggregated/ru-aggr
 read -r -a SSH_EXTRA <<<"${AWGC_SSH_OPTS:-}"
 
 IF_CLIENTS="awgclients"
-IF_UPLINK="awguplink"
 IF_EXIT="awgexit"
 CLIENT_NET="10.87.1.0/24"
 CLIENT_PREFIX="10.87.1"
 CLIENT_GW="10.87.1.1"
+# Туннель и сеть выбранного выходного сервера, их задаёт exit_vars.
+# Сервер номер 1 сохраняет имена прежних версий: awguplink и 10.87.2.0/24.
+IF_UPLINK="awguplink"
 LINK_NET="10.87.2.0/24"
 LINK_EXIT="10.87.2.1"
 LINK_ENTRY="10.87.2.2"
+MAX_EXITS=20
 TUNNEL_MTU=1280
 ROUTE_TABLE=8701
 RULE_PRIO=8701
@@ -76,8 +81,11 @@ ENV_FILE="$STATE/cascade.env"
 USERS="$STATE/users"
 YT_DIR="$STATE/youtube"
 KEYS="$STATE/keys"
+EXITS_DIR="$STATE/exits"
 
 EXIT_IP="" EXIT_SSH_PORT="22" EXIT_PORT="" ENTRY_IP="" ENTRY_PORT="" SAVED_RP_ALL=""
+EXIT_N="" EXIT_LABEL="" EXIT_KEYS="$KEYS" LINK_PARAMS="$STATE/link.params"
+ACTIVE_EXIT="" PRIMARY_EXIT="" AUTO_FAILOVER=0
 PANEL_PORT="" PANEL_PATH="" YOUTUBE_MODE="exit" YOUTUBE_PRESET=""
 YT_ON=0 YT_PROXY=0 YT_WARP=0 DNS_ON=0
 AGENT_PORT=8711
@@ -221,7 +229,7 @@ install_packages() {
     headers="linux-headers-$(uname -r)"
     say "Ставлю пакеты, это может занять несколько минут..."
     apt_get update >/dev/null || warn "часть списков пакетов не обновилась, продолжаю"
-    apt_get install ca-certificates curl gnupg iproute2 iptables ipset qrencode procps dkms iputils-ping openssh-client >/dev/null \
+    apt_get install ca-certificates curl gnupg iproute2 iptables ipset qrencode procps dkms iputils-ping openssh-client conntrack >/dev/null \
         || die "не удалось поставить базовые пакеты"
     apt_get install "$headers" >/dev/null \
         || die "нет пакета $headers. Обнови систему и перезагрузи сервер: apt update && apt full-upgrade -y && reboot. Затем запусти установку снова."
@@ -252,6 +260,8 @@ load_env() {
     [[ -f $ENV_FILE ]] || return 1
     # shellcheck disable=SC1090
     . "$ENV_FILE"
+    exits_migrate
+    if [[ -n $ACTIVE_EXIT && -f $EXITS_DIR/$ACTIVE_EXIT.env ]]; then exit_select "$ACTIVE_EXIT"; fi
 }
 
 need_entry() { load_env || die "каскад на этом сервере не установлен"; }
@@ -259,12 +269,132 @@ need_entry() { load_env || die "каскад на этом сервере не �
 save_env() {
     local tmp="$ENV_FILE.tmp"
     {
-        printf 'EXIT_IP=%q\nEXIT_SSH_PORT=%q\nEXIT_PORT=%q\n' "$EXIT_IP" "$EXIT_SSH_PORT" "$EXIT_PORT"
+        # Строки EXIT_* описывают сервер номер 1, как в прежних версиях: при откате они нужны старой программе.
+        if [[ -f $EXITS_DIR/1.env ]]; then
+            ( EXIT_IP="" EXIT_SSH_PORT=22 EXIT_PORT=""
+              # shellcheck disable=SC1090,SC1091
+              . "$EXITS_DIR/1.env"
+              printf 'EXIT_IP=%q\nEXIT_SSH_PORT=%q\nEXIT_PORT=%q\n' "$EXIT_IP" "$EXIT_SSH_PORT" "$EXIT_PORT" )
+        elif [[ -d $EXITS_DIR ]]; then
+            printf 'EXIT_IP=\nEXIT_SSH_PORT=22\nEXIT_PORT=\n'
+        else
+            printf 'EXIT_IP=%q\nEXIT_SSH_PORT=%q\nEXIT_PORT=%q\n' "$EXIT_IP" "$EXIT_SSH_PORT" "$EXIT_PORT"
+        fi
         printf 'ENTRY_IP=%q\nENTRY_PORT=%q\nSAVED_RP_ALL=%q\n' "$ENTRY_IP" "$ENTRY_PORT" "$SAVED_RP_ALL"
         printf 'PANEL_PORT=%q\nPANEL_PATH=%q\nYOUTUBE_MODE=%q\nYOUTUBE_PRESET=%q\n' \
             "$PANEL_PORT" "$PANEL_PATH" "$YOUTUBE_MODE" "$YOUTUBE_PRESET"
+        printf 'ACTIVE_EXIT=%q\nPRIMARY_EXIT=%q\nAUTO_FAILOVER=%q\n' "$ACTIVE_EXIT" "$PRIMARY_EXIT" "$AUTO_FAILOVER"
     } >"$tmp"
     mv -f "$tmp" "$ENV_FILE"
+}
+
+# ---------- выходные серверы ----------
+# Каждый сервер 2 описан файлами exits/N.env (адрес и порты) и exits/N.label (название).
+# Сервер 1 в списке хранит ключи и имена прежних версий, остальные: keys/exitN, awgupN, 10.87.(N+1).0/24.
+
+valid_exit_id() { [[ $1 =~ ^[0-9]{1,2}$ ]] && (( 10#$1 >= 1 && 10#$1 <= MAX_EXITS )); }
+
+exit_vars() { # номер -> имена туннеля, сеть и ключи, без чтения файлов
+    local n=$((10#$1))
+    EXIT_N=$n
+    if (( n == 1 )); then
+        IF_UPLINK="awguplink"
+        EXIT_KEYS="$KEYS"
+        LINK_PARAMS="$STATE/link.params"
+    else
+        IF_UPLINK="awgup$n"
+        EXIT_KEYS="$KEYS/exit$n"
+        LINK_PARAMS="$EXIT_KEYS/link.params"
+    fi
+    LINK_NET="10.87.$((n + 1)).0/24"
+    LINK_EXIT="10.87.$((n + 1)).1"
+    LINK_ENTRY="10.87.$((n + 1)).2"
+}
+
+exit_select() { # номер -> все сведения о сервере
+    valid_exit_id "$1" || die "неверный номер сервера: $1"
+    [[ -f $EXITS_DIR/$((10#$1)).env ]] || die "сервера номер $1 нет. Список: awg-cascade exit list"
+    exit_vars "$1"
+    EXIT_IP="" EXIT_SSH_PORT=22 EXIT_PORT=""
+    # shellcheck disable=SC1090
+    . "$EXITS_DIR/$EXIT_N.env"
+    EXIT_LABEL=$(exit_label "$EXIT_N")
+}
+
+exit_label() {
+    local l=""
+    [[ -f $EXITS_DIR/$1.label ]] && l=$(head -n 1 "$EXITS_DIR/$1.label")
+    if [[ -z $l ]]; then
+        # shellcheck disable=SC1090
+        l=$(EXIT_IP=""; . "$EXITS_DIR/$1.env" 2>/dev/null; printf '%s' "$EXIT_IP")
+    fi
+    printf '%s' "$l"
+}
+
+clean_label() { # одна строка без управляющих знаков, до 40 символов
+    local l=${1//[$'\t\r\n']/ }
+    l=$(printf '%s' "$l" | tr -d '\000-\037\177' | sed 's/^ *//; s/ *$//')
+    printf '%s' "${l:0:40}"
+}
+
+exit_save() {
+    mkdir -p "$EXITS_DIR"
+    chmod 700 "$EXITS_DIR"
+    printf 'EXIT_IP=%q\nEXIT_SSH_PORT=%q\nEXIT_PORT=%q\n' "$EXIT_IP" "$EXIT_SSH_PORT" "$EXIT_PORT" >"$EXITS_DIR/$EXIT_N.env.tmp"
+    mv -f "$EXITS_DIR/$EXIT_N.env.tmp" "$EXITS_DIR/$EXIT_N.env"
+    printf '%s\n' "$EXIT_LABEL" >"$EXITS_DIR/$EXIT_N.label"
+}
+
+exit_ids() { # номера серверов по возрастанию
+    local f
+    for f in "$EXITS_DIR"/*.env; do
+        [[ -e $f ]] || continue
+        f=${f##*/}
+        printf '%s\n' "${f%.env}"
+    done | sort -n
+}
+
+exit_count() { exit_ids | grep -c . || true; }
+
+exit_free_id() {
+    local i
+    for (( i = 1; i <= MAX_EXITS; i++ )); do
+        [[ -f $EXITS_DIR/$i.env ]] || { printf '%s' "$i"; return 0; }
+    done
+    return 1
+}
+
+exit_ifaces() { # туннели всех серверов, через пробел
+    local id out=""
+    for id in $(exit_ids); do
+        if (( id == 1 )); then out+="awguplink "; else out+="awgup$id "; fi
+    done
+    printf '%s' "${out% }"
+}
+
+exits_migrate() { # установка прежней версии: её сервер 2 становится сервером номер 1
+    if [[ ! -d $EXITS_DIR && -n $EXIT_IP ]]; then
+        mkdir -p "$EXITS_DIR"
+        chmod 700 "$EXITS_DIR"
+        printf 'EXIT_IP=%q\nEXIT_SSH_PORT=%q\nEXIT_PORT=%q\n' "$EXIT_IP" "$EXIT_SSH_PORT" "$EXIT_PORT" >"$EXITS_DIR/1.env"
+        printf '%s\n' "$EXIT_IP" >"$EXITS_DIR/1.label"
+        ACTIVE_EXIT=1 PRIMARY_EXIT=1
+        save_env
+    fi
+    if [[ -d $EXITS_DIR && ( -z $ACTIVE_EXIT || ! -f $EXITS_DIR/$ACTIVE_EXIT.env ) ]]; then
+        local first
+        first=$(exit_ids | head -n 1)
+        if [[ -n $first ]]; then
+            ACTIVE_EXIT=$first
+            [[ -n $PRIMARY_EXIT && -f $EXITS_DIR/$PRIMARY_EXIT.env ]] || PRIMARY_EXIT=$first
+            save_env
+        fi
+    fi
+    if [[ -n $ACTIVE_EXIT && -d $EXITS_DIR ]]; then
+        local want=awguplink
+        (( ACTIVE_EXIT == 1 )) || want="awgup$ACTIVE_EXIT"
+        [[ $(cat "$EXITS_DIR/active" 2>/dev/null) == "$want" ]] || printf '%s\n' "$want" >"$EXITS_DIR/active"
+    fi
 }
 
 key_file() { [[ -s $1 ]] || "$2" >"$1"; }
@@ -296,7 +426,7 @@ detect_public_ip() {
 
 check_subnets() {
     local line
-    line=$(ip -4 route show | grep -E '^10\.87\.' | grep -vE "dev ($IF_CLIENTS|$IF_UPLINK)( |\$)" || true)
+    line=$(ip -4 route show | grep -E '^10\.87\.' | grep -vE "dev ($IF_CLIENTS|awgup[a-z0-9]*)( |\$)" || true)
     [[ -z $line ]] || die "сеть 10.87.x.x на этом сервере уже занята: $line"
 }
 
@@ -304,11 +434,7 @@ init_state() {
     mkdir -p "$STATE" "$USERS" "$KEYS"
     chmod 700 "$STATE" "$USERS" "$KEYS"
     key_file "$KEYS/clients.key" genkey
-    key_file "$KEYS/entry.key" genkey
-    key_file "$KEYS/exit.key" genkey
-    key_file "$KEYS/link.psk" genpsk
     [[ -s $STATE/clients.params ]] || gen_params >"$STATE/clients.params"
-    [[ -s $STATE/link.params ]] || gen_params >"$STATE/link.params"
     [[ -n $ENTRY_PORT ]] || ENTRY_PORT=$(free_udp_port)
     if [[ -z $SAVED_RP_ALL ]]; then
         SAVED_RP_ALL=$(sysctl -n net.ipv4.conf.all.rp_filter 2>/dev/null || printf 0)
@@ -316,14 +442,23 @@ init_state() {
     save_env
 }
 
+exit_keys_init() { # ключи и маскировка связи с выбранным сервером
+    mkdir -p "$EXIT_KEYS"
+    chmod 700 "$EXIT_KEYS"
+    key_file "$EXIT_KEYS/entry.key" genkey
+    key_file "$EXIT_KEYS/exit.key" genkey
+    key_file "$EXIT_KEYS/link.psk" genpsk
+    [[ -s $LINK_PARAMS ]] || gen_params >"$LINK_PARAMS"
+}
+
 exit_conf() {
     cat <<EOF
 [Interface]
-PrivateKey = $(cat "$KEYS/exit.key")
+PrivateKey = $(cat "$EXIT_KEYS/exit.key")
 Address = $LINK_EXIT/24
 ListenPort = $EXIT_PORT
 MTU = $TUNNEL_MTU
-$(cat "$STATE/link.params")
+$(cat "$LINK_PARAMS")
 PostUp = iptables -w 10 -I INPUT 1 -p udp --dport $EXIT_PORT -j ACCEPT
 PostUp = iptables -w 10 -I FORWARD 1 -i %i -j ACCEPT
 PostUp = iptables -w 10 -I FORWARD 1 -o %i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
@@ -336,26 +471,27 @@ PostDown = iptables -w 10 -t nat -D POSTROUTING -s $LINK_NET ! -o %i -j MASQUERA
 PostDown = iptables -w 10 -t mangle -D FORWARD -i %i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 
 [Peer]
-PublicKey = $(awg pubkey <"$KEYS/entry.key")
-PresharedKey = $(cat "$KEYS/link.psk")
+PublicKey = $(awg pubkey <"$EXIT_KEYS/entry.key")
+PresharedKey = $(cat "$EXIT_KEYS/link.psk")
 AllowedIPs = $LINK_ENTRY/32
 EOF
 }
 
 uplink_conf() {
+    # Маршрут зарубежного трафика ставится, только если этот сервер сейчас активный.
     cat <<EOF
 [Interface]
-PrivateKey = $(cat "$KEYS/entry.key")
+PrivateKey = $(cat "$EXIT_KEYS/entry.key")
 Address = $LINK_ENTRY/24
 MTU = $TUNNEL_MTU
 Table = off
-$(cat "$STATE/link.params")
+$(cat "$LINK_PARAMS")
 PostUp = sysctl -q -w net.ipv4.conf.%i.rp_filter=2
-PostUp = ip route replace default dev %i table $ROUTE_TABLE
+PostUp = [ "\$(cat $EXITS_DIR/active 2>/dev/null)" != %i ] || ip route replace default dev %i table $ROUTE_TABLE
 
 [Peer]
-PublicKey = $(awg pubkey <"$KEYS/exit.key")
-PresharedKey = $(cat "$KEYS/link.psk")
+PublicKey = $(awg pubkey <"$EXIT_KEYS/exit.key")
+PresharedKey = $(cat "$EXIT_KEYS/link.psk")
 Endpoint = $EXIT_IP:$EXIT_PORT
 AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
@@ -405,11 +541,13 @@ tunnel_remove() {
 
 write_units() {
     [[ $NO_SYSTEMD == 1 ]] && return 0
+    local ups="" i
+    for i in $(exit_ifaces); do ups+=" awg-quick@$i.service"; done
     cat >"$UNIT_DIR/awg-cascade.service" <<EOF
 [Unit]
 Description=AWG cascade routing
-After=network-online.target awg-quick@$IF_CLIENTS.service awg-quick@$IF_UPLINK.service awg-cascade-dns.service awg-cascade-nfqws.service awg-cascade-proxy.service awg-quick@$IF_WARP.service
-Wants=network-online.target awg-quick@$IF_CLIENTS.service awg-quick@$IF_UPLINK.service
+After=network-online.target awg-quick@$IF_CLIENTS.service$ups awg-cascade-dns.service awg-cascade-nfqws.service awg-cascade-proxy.service awg-quick@$IF_WARP.service
+Wants=network-online.target awg-quick@$IF_CLIENTS.service$ups
 
 [Service]
 Type=oneshot
@@ -430,10 +568,33 @@ Unit=awg-cascade.service
 [Install]
 WantedBy=timers.target
 EOF
-    chmod 644 "$UNIT_DIR/awg-cascade.service" "$UNIT_DIR/awg-cascade.timer"
+    # Проверка выходных серверов для автопереключения: без включённого автопереключения ничего не делает.
+    cat >"$UNIT_DIR/awg-cascade-watch.service" <<EOF
+[Unit]
+Description=AWG cascade exit server failover check
+
+[Service]
+Type=oneshot
+ExecStart=$BIN exit watch
+EOF
+    cat >"$UNIT_DIR/awg-cascade-watch.timer" <<'EOF'
+[Unit]
+Description=AWG cascade exit server failover check
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=30
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 644 "$UNIT_DIR/awg-cascade.service" "$UNIT_DIR/awg-cascade.timer" \
+        "$UNIT_DIR/awg-cascade-watch.service" "$UNIT_DIR/awg-cascade-watch.timer"
     systemctl daemon-reload
     systemctl enable awg-cascade.service >/dev/null 2>&1
     systemctl enable --now awg-cascade.timer >/dev/null 2>&1
+    systemctl enable --now awg-cascade-watch.timer >/dev/null 2>&1
 }
 
 write_sysctl() {
@@ -548,7 +709,7 @@ apply_firewall() {
     "${IPT[@]}" -t mangle -A AWGC_PRE -i "$IF_CLIENTS" -j MARK --set-xmark "$MARK/$MARK"
 
     own_chain mangle AWGC_MSS FORWARD
-    "${IPT[@]}" -t mangle -A AWGC_MSS -o "$IF_UPLINK" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+    "${IPT[@]}" -t mangle -A AWGC_MSS -o awgup+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
     "${IPT[@]}" -t mangle -A AWGC_MSS -o "$IF_CLIENTS" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
     "${IPT[@]}" -t mangle -A AWGC_MSS -o "$IF_WARP" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 
@@ -569,7 +730,7 @@ apply_routes() {
     # Запасной маршрут "недоступно": при падении связи с сервером 2 зарубежный
     # трафик блокируется, а не уходит в интернет с российского IP.
     ip route replace unreachable default metric 4096 table "$ROUTE_TABLE"
-    if ip link show "$IF_UPLINK" >/dev/null 2>&1; then
+    if [[ -n $ACTIVE_EXIT ]] && ip link show "$IF_UPLINK" >/dev/null 2>&1; then
         ip route replace default dev "$IF_UPLINK" table "$ROUTE_TABLE"
     fi
     # Правило не пересоздаётся: в промежутке между удалением и добавлением
@@ -587,7 +748,7 @@ apply_routes() {
 apply_rp_filter() {
     # Ответы приходят из туннеля на адреса с другим маршрутом: строгая проверка их отбросит.
     local k
-    for k in all default "$IF_UPLINK" "$IF_WARP"; do
+    for k in all default $(exit_ifaces) "$IF_WARP"; do
         if [[ -e /proc/sys/net/ipv4/conf/$k/rp_filter ]] \
            && [[ $(sysctl -n "net.ipv4.conf.$k.rp_filter") == 1 ]]; then
             sysctl -q -w "net.ipv4.conf.$k.rp_filter=2"
@@ -665,13 +826,34 @@ ru_count() { ipset list "$RU_SET" 2>/dev/null | awk '/^Number of entries/ {print
 
 ssh_connect() { ssh "${SSH_OPTS[@]}" "$@" -o ControlMaster=yes -o ControlPersist=1800 -fN "root@$EXIT_IP"; }
 
+ADD_PENDING=""
+on_exit() { # закрыть SSH и, если добавление сервера не закончилось, убрать его следы
+    ssh_close
+    if [[ -n $ADD_PENDING ]]; then
+        local id=$ADD_PENDING
+        ADD_PENDING=""
+        exit_vars "$id"
+        exit_purge_local
+        warn "сервер не добавлен, его настройки на сервере 1 удалены"
+    fi
+}
+
+ssh_open_key() { # только по ключу, без пароля: для удаления и обслуживания
+    SSH_DIR=$(mktemp -d)
+    SSH_OPTS=(-o "ControlPath=$SSH_DIR/c" -o StrictHostKeyChecking=accept-new
+              -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+              -p "$EXIT_SSH_PORT" "${SSH_EXTRA[@]}")
+    [[ -s $KEYS/exit_ssh ]] && SSH_OPTS+=(-i "$KEYS/exit_ssh")
+    ssh_connect -o BatchMode=yes 2>/dev/null
+}
+
 ssh_open() {
     SSH_DIR=$(mktemp -d)
     SSH_OPTS=(-o "ControlPath=$SSH_DIR/c" -o StrictHostKeyChecking=accept-new
               -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=8
               -p "$EXIT_SSH_PORT" "${SSH_EXTRA[@]}")
     local key="$KEYS/exit_ssh" fail
-    fail="не удалось подключиться к root@$EXIT_IP:$EXIT_SSH_PORT. Проверь IP, порт и пароль. Если сервер 2 переустанавливали, выполни: ssh-keygen -R $EXIT_IP"
+    fail="не удалось подключиться к root@$EXIT_IP:$EXIT_SSH_PORT. Проверь IP, порт и пароль. Если этот сервер переустанавливали, выполни на сервере 1: ssh-keygen -R $EXIT_IP"
     if [[ -s $key ]]; then
         SSH_OPTS+=(-i "$key")
         if ssh_connect -o BatchMode=yes 2>/dev/null; then
@@ -708,6 +890,11 @@ ssh_install_key() { # дальше сервер 1 входит на сервер
 
 ssh_run() { ssh "${SSH_OPTS[@]}" "root@$EXIT_IP" "$@"; }
 
+remote_lines() { # вывод выходного сервера с его названием в начале строки
+    local l
+    while IFS= read -r l; do printf '  [%s] %s\n' "${EXIT_LABEL:-сервер 2}" "$l"; done
+}
+
 ssh_close() {
     if [[ -n $SSH_DIR ]]; then
         ssh "${SSH_OPTS[@]}" -O exit "root@$EXIT_IP" >/dev/null 2>&1 || true
@@ -723,7 +910,6 @@ pick_exit_port() {
         p=$(rnd 20000 60000)
         if ! ssh_run "ss -Hlun 2>/dev/null | awk '{print \$4}' | grep -q ':$p\$'"; then
             EXIT_PORT=$p
-            save_env
             return 0
         fi
     done
@@ -940,13 +1126,20 @@ has_chains() {
 }
 forward_on() { [[ $(sysctl -n net.ipv4.ip_forward) == 1 ]]; }
 exit_reachable() { ping -c 2 -W 2 -I "$IF_UPLINK" "$LINK_EXIT"; }
+exit_alive() { # быстрая проверка для автопереключения: туннель есть и сервер отвечает внутри него
+    ip link show "$IF_UPLINK" >/dev/null 2>&1 || return 1
+    ping -c 1 -W 2 -I "$IF_UPLINK" "$LINK_EXIT" >/dev/null 2>&1 \
+        || ping -c 2 -W 2 -I "$IF_UPLINK" "$LINK_EXIT" >/dev/null 2>&1
+}
 internet_via_exit() {
     ping -c 2 -W 3 -m "$(( MARK ))" 1.1.1.1 || ping -c 2 -W 3 -m "$(( MARK ))" 8.8.8.8
 }
 
 cmd_check() {
     need_root; need_entry
+    [[ -n $ACTIVE_EXIT ]] || die "сервер 2 ещё не подключён"
     CHECK_FAILED=0
+    say "Сервер 2 сейчас: $EXIT_LABEL ($EXIT_IP)"
     chk "туннель для устройств работает"    ip link show "$IF_CLIENTS"
     chk "туннель к серверу 2 работает"      ip link show "$IF_UPLINK"
     chk "свежее рукопожатие с сервером 2"   has_fresh_handshake
@@ -968,11 +1161,18 @@ cmd_status() {
     need_root; need_entry
     local age
     say "Сервер 1: $ENTRY_IP, порт для устройств $ENTRY_PORT/udp"
-    say "Сервер 2: $EXIT_IP, порт $EXIT_PORT/udp"
-    if age=$(uplink_handshake_age); then
-        say "Связь с сервером 2: рукопожатие $age с назад"
+    if [[ -n $ACTIVE_EXIT ]]; then
+        say "Сервер 2 сейчас: $EXIT_LABEL ($EXIT_IP, порт $EXIT_PORT/udp)"
+        if age=$(uplink_handshake_age); then
+            say "Связь с ним: рукопожатие $age с назад"
+        else
+            say "Связь с ним: рукопожатия нет"
+        fi
+        say "Автопереключение: $( (( AUTO_FAILOVER )) && echo включено || echo выключено)"
+        say
+        exit_list
     else
-        say "Связь с сервером 2: рукопожатия нет"
+        say "Сервер 2 ещё не подключён"
     fi
     say "Российских сетей в списке: $(ru_count || echo 0)"
     say
@@ -1195,19 +1395,21 @@ nfq_stop() {
 }
 
 nfq_nft() {
+    local NFT_SKIP="\"$IF_CLIENTS\"" i
+    for i in $(exit_ifaces); do NFT_SKIP+=", \"$i\""; done
     cat <<EOF
 table inet awgc_yt {
     chain post {
         type filter hook postrouting priority srcnat + 1; policy accept;
-        oifname != { "$IF_UPLINK", "$IF_CLIENTS" } meta mark & $NFQ_MARK == 0 ct original ip saddr $CLIENT_NET tcp dport 443 ct original packets 1-15 queue num $NFQ_QUEUE bypass
-        oifname != { "$IF_UPLINK", "$IF_CLIENTS" } meta mark & $NFQ_MARK == 0 ct original ip saddr $CLIENT_NET tcp dport 443 tcp flags fin,rst queue num $NFQ_QUEUE bypass
-        oifname != { "$IF_UPLINK", "$IF_CLIENTS" } meta mark & $NFQ_MARK == 0 meta mark & 0x80000 != 0 tcp dport 443 ct original packets 1-15 queue num $NFQ_QUEUE bypass
-        oifname != { "$IF_UPLINK", "$IF_CLIENTS" } meta mark & $NFQ_MARK == 0 meta mark & 0x80000 != 0 tcp dport 443 tcp flags fin,rst queue num $NFQ_QUEUE bypass
+        oifname != { $NFT_SKIP } meta mark & $NFQ_MARK == 0 ct original ip saddr $CLIENT_NET tcp dport 443 ct original packets 1-15 queue num $NFQ_QUEUE bypass
+        oifname != { $NFT_SKIP } meta mark & $NFQ_MARK == 0 ct original ip saddr $CLIENT_NET tcp dport 443 tcp flags fin,rst queue num $NFQ_QUEUE bypass
+        oifname != { $NFT_SKIP } meta mark & $NFQ_MARK == 0 meta mark & 0x80000 != 0 tcp dport 443 ct original packets 1-15 queue num $NFQ_QUEUE bypass
+        oifname != { $NFT_SKIP } meta mark & $NFQ_MARK == 0 meta mark & 0x80000 != 0 tcp dport 443 tcp flags fin,rst queue num $NFQ_QUEUE bypass
     }
     chain pre {
         type filter hook prerouting priority filter; policy accept;
-        iifname != { "$IF_UPLINK", "$IF_CLIENTS" } ct original ip saddr $CLIENT_NET tcp sport 443 ct reply packets 1-15 queue num $NFQ_QUEUE bypass
-        iifname != { "$IF_UPLINK", "$IF_CLIENTS" } ct original ip saddr $CLIENT_NET tcp sport 443 tcp flags & (syn | ack) == (syn | ack) queue num $NFQ_QUEUE bypass
+        iifname != { $NFT_SKIP } ct original ip saddr $CLIENT_NET tcp sport 443 ct reply packets 1-15 queue num $NFQ_QUEUE bypass
+        iifname != { $NFT_SKIP } ct original ip saddr $CLIENT_NET tcp sport 443 tcp flags & (syn | ack) == (syn | ack) queue num $NFQ_QUEUE bypass
     }
     chain predefrag {
         type filter hook output priority -401; policy accept;
@@ -2012,6 +2214,7 @@ cmd_panel_install() {
     install_yt_deps
     zapret_install
     tools_install
+    exits_refresh_confs
     write_units
     if [[ $src != "$PANEL_BIN" ]]; then install -m 755 "$src" "$PANEL_BIN"; fi
     panel_setup
@@ -2019,8 +2222,10 @@ cmd_panel_install() {
     write_panel_unit
     ok "панель запущена"
 
-    step "Шаг 2 из 3. Статистика сервера 2"
-    cmd_agent_install || warn "сервер 2 пока без статистики. Повторить: awg-cascade agent-install"
+    step "Шаг 2 из 3. Статистика серверов 2"
+    if [[ $(exit_count) -gt 0 ]]; then
+        cmd_agent_install || warn "не все серверы 2 со статистикой. Повторить: awg-cascade agent-install"
+    fi
 
     step "Шаг 3 из 3. Готово"
     say "Адрес панели: $(panel_url)"
@@ -2048,15 +2253,29 @@ cmd_panel_password() {
     say "Новый пароль панели: $pass"
 }
 
-cmd_agent_install() {
-    need_root; need_entry
+agent_install_one() { # для выбранного сервера; соединение SSH открывает и закрывает сама
     [[ -x $PANEL_BIN ]] || die "панель не установлена"
-    trap ssh_close EXIT
+    trap on_exit EXIT
     ssh_open
     ssh_run "cat >$BIN.new && chmod 700 $BIN.new && mv -f $BIN.new $BIN" <"$BIN"
     ssh_run "cat >$PANEL_BIN.new && chmod 755 $PANEL_BIN.new && mv -f $PANEL_BIN.new $PANEL_BIN" <"$PANEL_BIN"
-    ssh_run "$BIN setup-agent" 2>&1 | sed -u 's/^/  [сервер 2] /'
+    ssh_run "$BIN setup-agent" 2>&1 | remote_lines
     ssh_close
+}
+
+cmd_agent_install() { # agent-install [НОМЕР]: на один сервер или на все
+    need_root; need_entry
+    local id failed=0
+    if [[ -n ${1:-} ]]; then
+        exit_select "$1"
+        agent_install_one
+        return
+    fi
+    for id in $(exit_ids); do
+        exit_select "$id"
+        ( agent_install_one ) || { warn "сервер «$EXIT_LABEL» пока без статистики"; failed=1; }
+    done
+    return "$failed"
 }
 
 cmd_agent_firewall() { # внутренняя команда: порт статистики открыт только внутри туннеля
@@ -2069,6 +2288,10 @@ cmd_agent_firewall() { # внутренняя команда: порт стат�
 cmd_setup_agent() { # внутренняя команда: выполняется на сервере 2
     need_root
     [[ -f $AWG_DIR/$IF_EXIT.conf ]] || die "на этом сервере нет каскада"
+    local listen
+    # Адрес внутри туннеля свой у каждого выходного сервера: берём его из настройки туннеля.
+    listen=$(awk -F'[ =/]+' '$1 == "Address" {print $2; exit}' "$AWG_DIR/$IF_EXIT.conf")
+    valid_ipv4 "$listen" || listen=$LINK_EXIT
     if [[ $NO_SYSTEMD == 1 ]]; then cmd_agent_firewall; ok "агент готов"; return 0; fi
     cat >"$UNIT_DIR/awg-cascade-agent.service" <<EOF
 [Unit]
@@ -2078,7 +2301,7 @@ Wants=network-online.target
 
 [Service]
 ExecStartPre=+$BIN agent-firewall
-ExecStart=$PANEL_BIN agent --listen $LINK_EXIT:$AGENT_PORT --tunnel-if $IF_EXIT
+ExecStart=$PANEL_BIN agent --listen $listen:$AGENT_PORT --tunnel-if $IF_EXIT
 Restart=always
 RestartSec=5
 DynamicUser=yes
@@ -2094,14 +2317,305 @@ EOF
     systemctl daemon-reload
     systemctl enable awg-cascade-agent.service >/dev/null 2>&1
     systemctl restart awg-cascade-agent.service
-    ok "сбор статистики на сервере 2 запущен"
+    ok "сбор статистики на этом сервере запущен"
 }
 
-cmd_reconnect() {
+cmd_reconnect() { # reconnect [НОМЕР]: по умолчанию активный сервер
     need_root; need_entry
+    [[ -n $ACTIVE_EXIT ]] || die "сервер 2 ещё не подключён"
+    if [[ -n ${1:-} ]]; then exit_select "$1"; fi
     tunnel_restart "$IF_UPLINK"
-    wait_handshake || die "рукопожатия с сервером 2 нет"
-    ok "связь с сервером 2 восстановлена"
+    if (( EXIT_N == ACTIVE_EXIT )); then ip route replace default dev "$IF_UPLINK" table "$ROUTE_TABLE"; fi
+    wait_handshake || die "рукопожатия с сервером «$EXIT_LABEL» нет"
+    ok "связь с сервером «$EXIT_LABEL» восстановлена"
+}
+
+# ---------- выходные серверы: команды ----------
+
+exit_find_ip() { # номер сервера с этим IP или пусто
+    local id
+    for id in $(exit_ids); do
+        # shellcheck disable=SC1090
+        if [[ $(EXIT_IP=""; . "$EXITS_DIR/$id.env"; printf '%s' "$EXIT_IP") == "$1" ]]; then
+            printf '%s' "$id"
+            return 0
+        fi
+    done
+    return 0
+}
+
+exit_event() { # запись в журнал переключений: время|текст, хранятся последние 50
+    local f="$EXITS_DIR/events.log"
+    printf '%s|%s\n' "$(date +%s)" "$*" >>"$f"
+    if (( $(wc -l <"$f") > 60 )); then
+        tail -n 50 "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
+    fi
+    say "$*"
+}
+
+exit_purge_local() { # убрать с сервера 1 туннель, ключи и запись выбранного сервера
+    tunnel_remove "$IF_UPLINK"
+    rm -f "${AWG_DIR:?}/${IF_UPLINK:?}.conf"
+    if (( EXIT_N == 1 )); then
+        rm -f "${KEYS:?}/entry.key" "${KEYS:?}/exit.key" "${KEYS:?}/link.psk" "${STATE:?}/link.params"
+    else
+        rm -rf "${KEYS:?}/exit${EXIT_N:?}"
+    fi
+    rm -f "${EXITS_DIR:?}/${EXIT_N:?}.env" "${EXITS_DIR:?}/${EXIT_N:?}.label"
+}
+
+exits_refresh_confs() { # переписать настройки туннелей в формате этой версии, без перезапуска
+    local id
+    for id in $(exit_ids); do
+        exit_select "$id"
+        [[ -s $EXIT_KEYS/entry.key && -s $EXIT_KEYS/exit.key && -n $EXIT_PORT ]] || continue
+        uplink_conf >"$AWG_DIR/$IF_UPLINK.conf.tmp"
+        chmod 600 "$AWG_DIR/$IF_UPLINK.conf.tmp"
+        mv -f "$AWG_DIR/$IF_UPLINK.conf.tmp" "$AWG_DIR/$IF_UPLINK.conf"
+    done
+    [[ -z $ACTIVE_EXIT ]] || exit_select "$ACTIVE_EXIT"
+}
+
+apply_now() { # применить маршруты и правила для активного сервера
+    routing_lock
+    [[ -z $ACTIVE_EXIT ]] || exit_select "$ACTIVE_EXIT"
+    apply_all
+    exec 9>&-
+}
+
+exit_activate() { # номер: направить зарубежный трафик через этот сервер. Блокировку маршрутов держит вызывающий
+    local old_entry="" id=$((10#$1))
+    if [[ -n $ACTIVE_EXIT ]]; then exit_vars "$ACTIVE_EXIT"; old_entry=$LINK_ENTRY; fi
+    exit_select "$id"
+    ip link show "$IF_UPLINK" >/dev/null 2>&1 || die "туннель к серверу «$EXIT_LABEL» не поднят. Переподключить: awg-cascade reconnect $id"
+    printf '%s\n' "$IF_UPLINK" >"$EXITS_DIR/active"
+    ip route replace default dev "$IF_UPLINK" table "$ROUTE_TABLE"
+    ACTIVE_EXIT=$id
+    save_env
+    # Соединения, начатые через прежний сервер, через новый не пройдут: сбрасываем их, приложения переподключатся.
+    if [[ -n $old_entry && $old_entry != "$LINK_ENTRY" ]] && command -v conntrack >/dev/null; then
+        conntrack -D -q "$old_entry" >/dev/null 2>&1 || true
+    fi
+}
+
+exit_list() {
+    local id age st
+    for id in $(exit_ids); do
+        exit_select "$id"
+        st=""
+        (( id == ACTIVE_EXIT )) && st+="через него идёт трафик, "
+        (( id == PRIMARY_EXIT )) && st+="основной, "
+        if age=$(uplink_handshake_age) && (( age < 200 )); then st+="на связи"; else st+="нет связи"; fi
+        printf '%2s  %s  %s  %s\n' "$id" "$EXIT_LABEL" "$EXIT_IP" "$st"
+    done
+    [[ -z $ACTIVE_EXIT ]] || exit_select "$ACTIVE_EXIT"
+}
+
+exit_add() {
+    local ip="" ssh_port=22 label="" id net
+    while (( $# )); do
+        case $1 in
+            --ssh-port) ssh_port=${2:?}; shift 2 ;;
+            --name) label=${2-}; shift 2 ;;
+            --password-stdin) IFS= read -r SSH_SECRET || true; shift ;;
+            -*) die "неизвестный параметр: $1" ;;
+            *) [[ -z $ip ]] || die "лишний параметр: $1"; ip=$1; shift ;;
+        esac
+    done
+    [[ -n $ACTIVE_EXIT ]] || die "сначала подключи первый сервер 2: awg-cascade install"
+
+    step "Шаг 1 из 4. Данные"
+    valid_ipv4 "$ip" || die "неверный IP: $ip"
+    { [[ $ssh_port =~ ^[0-9]{1,5}$ ]] && (( ssh_port >= 1 && ssh_port <= 65535 )); } || die "неверный порт SSH: $ssh_port"
+    [[ $ip != "$ENTRY_IP" ]] || die "это адрес сервера 1"
+    [[ -z $(exit_find_ip "$ip") ]] || die "сервер $ip уже в списке"
+    id=$(exit_free_id) || die "в списке уже $MAX_EXITS серверов"
+    exit_vars "$id"
+    net=$(ip -4 route show | grep -E "^10\.87\.$((id + 1))\." | grep -v "dev $IF_UPLINK" || true)
+    [[ -z $net ]] || die "сеть $LINK_NET на этом сервере уже занята: $net"
+    EXIT_IP=$ip EXIT_SSH_PORT=$ssh_port EXIT_PORT=""
+    EXIT_LABEL=$(clean_label "$label")
+    [[ -n $EXIT_LABEL ]] || EXIT_LABEL=$ip
+    ok "новый сервер номер $id: $EXIT_LABEL ($ip)"
+
+    step "Шаг 2 из 4. Настройка сервера"
+    ADD_PENDING=$id
+    exit_keys_init
+    exit_remote_setup
+
+    step "Шаг 3 из 4. Туннель"
+    exit_tunnel_up
+    wait_handshake || die "рукопожатия с сервером нет. Проверь, не закрыт ли UDP-порт $EXIT_PORT в панели хостинга этого сервера."
+    exit_alive || die "сервер не отвечает внутри туннеля"
+    ADD_PENDING=""
+    ok "туннель к серверу «$EXIT_LABEL» работает"
+    local label_now=$EXIT_LABEL
+    write_units
+    apply_now
+
+    step "Шаг 4 из 4. Статистика"
+    exit_select "$id"
+    if [[ -x $PANEL_BIN ]]; then
+        ( agent_install_one ) || warn "сервер пока без статистики. Повторить: awg-cascade agent-install $id"
+    fi
+    exit_select "$ACTIVE_EXIT"
+    exit_event "Добавлен сервер «$label_now»"
+    say "Переключить трафик на него: awg-cascade exit use $id"
+}
+
+exit_use() {
+    local id=${1:-} force=0
+    [[ ${2:-} == --force ]] && force=1
+    valid_exit_id "$id" || die "укажи номер сервера из списка: awg-cascade exit list"
+    exit_select "$id"
+    if (( ! force )) && ! exit_alive; then
+        die "сервер «$EXIT_LABEL» не отвечает. Переключить всё равно: awg-cascade exit use $id --force"
+    fi
+    routing_lock
+    exit_activate "$id"
+    PRIMARY_EXIT=$EXIT_N
+    save_env
+    rm -f "$EXITS_DIR/watch.state"
+    exec 9>&-
+    exit_event "Трафик идёт через сервер «$EXIT_LABEL», он выбран основным"
+}
+
+exit_del() {
+    local id=${1:-} local_only=0 next="" i label
+    [[ ${2:-} == --local ]] && local_only=1
+    valid_exit_id "$id" || die "укажи номер сервера из списка: awg-cascade exit list"
+    id=$((10#$id))
+    exit_select "$id"
+    label=$EXIT_LABEL
+    (( $(exit_count) > 1 )) || die "это единственный сервер 2. Сначала добавь другой: awg-cascade exit add IP"
+    routing_lock
+    if (( id == ACTIVE_EXIT )); then
+        # Сначала уводим трафик: на основной, если удаляется не он, иначе на первый, который отвечает.
+        for i in $PRIMARY_EXIT $(exit_ids); do
+            (( i != id )) || continue
+            exit_select "$i"
+            if exit_alive; then next=$i; break; fi
+        done
+        if [[ -z $next ]]; then
+            for i in $(exit_ids); do
+                if (( i != id )); then next=$i; break; fi
+            done
+        fi
+        exit_activate "$next"
+        exit_event "Трафик переключён на сервер «$EXIT_LABEL»: сервер «$label» удаляется"
+    fi
+    (( id != PRIMARY_EXIT )) || PRIMARY_EXIT=$ACTIVE_EXIT
+    save_env
+    exec 9>&-
+
+    exit_select "$id"
+    if (( ! local_only )); then
+        if ( trap on_exit EXIT
+             ssh_open_key || exit 1
+             ssh_run "$BIN exit-teardown" 2>&1 | remote_lines || exit 1
+             ssh_run "sed -i '/ awg-cascade\$/d' ~/.ssh/authorized_keys" ); then
+            ok "на сервере «$label» туннель снят, вход для сервера 1 закрыт"
+        else
+            warn "сервер «$label» не ответил по SSH: на нём остался туннель каскада и ключ входа сервера 1 (строка awg-cascade в /root/.ssh/authorized_keys)"
+        fi
+    fi
+    exit_purge_local
+    rm -f "$EXITS_DIR/watch.state"
+    write_units
+    apply_now
+    exit_event "Удалён сервер «$label»"
+}
+
+exit_rename() {
+    local id=${1:-} label
+    valid_exit_id "$id" || die "укажи номер сервера из списка: awg-cascade exit list"
+    exit_select "$id"
+    label=$(clean_label "${2-}")
+    [[ -n $label ]] || die "укажи название, до 40 символов"
+    EXIT_LABEL=$label
+    exit_save
+    ok "сервер номер $EXIT_N теперь называется «$label»"
+}
+
+exit_auto() {
+    case ${1:-} in
+        on) AUTO_FAILOVER=1 ;;
+        off) AUTO_FAILOVER=0 ;;
+        *) die "укажи on или off" ;;
+    esac
+    save_env
+    rm -f "$EXITS_DIR/watch.state"
+    if (( AUTO_FAILOVER )); then
+        ok "автопереключение включено: если сервер перестанет отвечать, трафик перейдёт на другой, а потом вернётся на основной"
+        (( $(exit_count) > 1 )) || warn "в списке один сервер: переключаться пока некуда"
+    else
+        ok "автопереключение выключено"
+    fi
+}
+
+exit_watch() { # запускается таймером каждые 30 секунд
+    [[ -n $ACTIVE_EXIT ]] || return 0
+    if (( ! AUTO_FAILOVER )) || (( $(exit_count) < 2 )); then rm -f "$EXITS_DIR/watch.state"; return 0; fi
+    exec 7>"$EXITS_DIR/watch.lock"
+    flock -n 7 || return 0
+    local fails=0 oks=0 i next="" bad
+    read -r fails oks <"$EXITS_DIR/watch.state" 2>/dev/null || true
+    [[ $fails =~ ^[0-9]+$ ]] || fails=0
+    [[ $oks =~ ^[0-9]+$ ]] || oks=0
+    exit_select "$ACTIVE_EXIT"
+    if exit_alive; then
+        fails=0
+        if (( ACTIVE_EXIT != PRIMARY_EXIT )) && [[ -f $EXITS_DIR/$PRIMARY_EXIT.env ]]; then
+            exit_select "$PRIMARY_EXIT"
+            if exit_alive; then oks=$((oks + 1)); else oks=0; fi
+            if (( oks >= 3 )); then
+                routing_lock
+                exit_activate "$PRIMARY_EXIT"
+                exec 9>&-
+                exit_event "Основной сервер «$EXIT_LABEL» снова отвечает: трафик вернулся на него"
+                oks=0
+            fi
+        else
+            oks=0
+        fi
+    else
+        fails=$((fails + 1)) oks=0
+        bad=$EXIT_LABEL
+        if (( fails >= 2 )); then
+            for i in $PRIMARY_EXIT $(exit_ids); do
+                (( i != ACTIVE_EXIT )) || continue
+                [[ -f $EXITS_DIR/$i.env ]] || continue
+                exit_select "$i"
+                if exit_alive; then next=$i; break; fi
+            done
+            if [[ -n $next ]]; then
+                routing_lock
+                exit_activate "$next"
+                exec 9>&-
+                exit_event "Сервер «$bad» не отвечает: трафик переключён на «$EXIT_LABEL»"
+                fails=0
+            elif (( fails == 2 )); then
+                exit_event "Сервер «$bad» не отвечает, другие серверы тоже не отвечают"
+            fi
+        fi
+    fi
+    printf '%s %s\n' "$fails" "$oks" >"$EXITS_DIR/watch.state"
+}
+
+cmd_exit() {
+    need_root; need_entry
+    local sub=${1:-list}
+    [[ $# -gt 0 ]] && shift
+    case $sub in
+        list)   exit_list ;;
+        add)    exit_add "$@" ;;
+        use)    exit_use "$@" ;;
+        del)    exit_del "$@" ;;
+        rename) exit_rename "$@" ;;
+        auto)   exit_auto "$@" ;;
+        watch)  exit_watch ;;
+        *) die "команды: exit list | add IP [--ssh-port P] [--name НАЗВАНИЕ] | use N | del N | rename N НАЗВАНИЕ | auto on|off" ;;
+    esac
 }
 
 # ---------- установка и удаление ----------
@@ -2115,9 +2629,28 @@ wait_handshake() {
     return 1
 }
 
+exit_remote_setup() { # шаг установки на выбранный сервер по SSH
+    trap on_exit EXIT
+    ssh_open
+    pick_exit_port
+    exit_save
+    ssh_run "cat >$BIN.new && chmod 700 $BIN.new && mv -f $BIN.new $BIN" <"$BIN"
+    exit_conf | ssh_run "$BIN setup-exit" 2>&1 | remote_lines \
+        || die "сервер «$EXIT_LABEL» не настроился, подробности выше"
+    ssh_close
+}
+
+exit_tunnel_up() { # туннель от сервера 1 к выбранному серверу
+    mkdir -p "$AWG_DIR"
+    chmod 700 "$AWG_DIR"
+    uplink_conf >"$AWG_DIR/$IF_UPLINK.conf"
+    chmod 600 "$AWG_DIR/$IF_UPLINK.conf"
+    tunnel_restart "$IF_UPLINK"
+}
+
 cmd_install() {
     need_root
-    local first_user="" endpoint="" arg_ip="" arg_ssh="" no_user=0
+    local first_user="" endpoint="" arg_ip="" arg_ssh="" no_user=0 id
     while (( $# )); do
         case $1 in
             --exit-ip) arg_ip=${2:?}; shift 2 ;;
@@ -2135,11 +2668,22 @@ cmd_install() {
     fi
 
     step "Шаг 1 из 5. Данные"
+    # Повторная установка без адреса настраивает заново активный сервер 2.
     [[ -n $arg_ip ]] && EXIT_IP=$arg_ip
-    [[ -n $arg_ssh ]] && EXIT_SSH_PORT=$arg_ssh
     if [[ -z $EXIT_IP ]]; then ask EXIT_IP "IP сервера 2"; fi
     valid_ipv4 "$EXIT_IP" || die "неверный IP: $EXIT_IP"
-    if [[ -z $arg_ssh && ! -f $ENV_FILE ]]; then ask EXIT_SSH_PORT "SSH-порт сервера 2" "22"; fi
+    id=$(exit_find_ip "$EXIT_IP")
+    if [[ -n $id ]]; then
+        exit_select "$id"
+    elif [[ $(exit_count) -gt 0 ]]; then
+        die "каскад уже установлен. Новый сервер 2 добавляет команда: awg-cascade exit add $EXIT_IP"
+    else
+        exit_vars 1
+        EXIT_LABEL=$EXIT_IP
+        [[ -n $arg_ssh ]] || EXIT_SSH_PORT=22
+    fi
+    [[ -n $arg_ssh ]] && EXIT_SSH_PORT=$arg_ssh
+    if [[ -z $arg_ssh && -z $id ]]; then ask EXIT_SSH_PORT "SSH-порт сервера 2" "22"; fi
     [[ $EXIT_SSH_PORT =~ ^[0-9]{1,5}$ ]] || die "неверный порт: $EXIT_SSH_PORT"
     check_virt
     check_subnets
@@ -2153,24 +2697,21 @@ cmd_install() {
     install_packages
     if [[ $SELF != "$BIN" ]]; then install -m 700 "$SELF" "$BIN"; fi
     init_state
+    exit_keys_init
 
     step "Шаг 3 из 5. Настройка сервера 2"
-    trap ssh_close EXIT
-    ssh_open
-    pick_exit_port
-    ssh_run "cat >$BIN.new && chmod 700 $BIN.new && mv -f $BIN.new $BIN" <"$BIN"
-    exit_conf | ssh_run "$BIN setup-exit" 2>&1 | sed -u 's/^/  [сервер 2] /'
-    ssh_close
+    exit_remote_setup
+    if [[ -z $ACTIVE_EXIT ]]; then
+        ACTIVE_EXIT=$EXIT_N PRIMARY_EXIT=$EXIT_N
+        save_env
+        exits_migrate
+    fi
 
     step "Шаг 4 из 5. Туннели и маршруты"
-    mkdir -p "$AWG_DIR"
-    chmod 700 "$AWG_DIR"
-    uplink_conf >"$AWG_DIR/$IF_UPLINK.conf"
-    chmod 600 "$AWG_DIR/$IF_UPLINK.conf"
     rebuild_clients_conf
     write_sysctl
     tunnel_restart "$IF_CLIENTS"
-    tunnel_restart "$IF_UPLINK"
+    exit_tunnel_up
     write_units
     cmd_routing
     set_stage ready
@@ -2181,7 +2722,7 @@ cmd_install() {
     cmd_check || failed=1
 
     if [[ -x $PANEL_BIN ]]; then
-        ( cmd_agent_install ) || warn "сервер 2 пока без статистики. Повторить: awg-cascade agent-install"
+        ( agent_install_one ) || warn "сервер 2 пока без статистики. Повторить: awg-cascade agent-install"
     fi
     if [[ -z $YOUTUBE_PRESET && $YT_DEFAULT != exit ]]; then
         step "YouTube"
@@ -2195,7 +2736,7 @@ cmd_install() {
         user_show "$first_user"
     fi
     say
-    say "Команды: awg-cascade add ИМЯ | show ИМЯ | del ИМЯ | list | status | check | panel-install"
+    say "Команды: awg-cascade add ИМЯ | show ИМЯ | del ИМЯ | list | status | check | exit list | panel-install"
     return "$failed"
 }
 
@@ -2212,7 +2753,7 @@ cmd_bootstrap() { # подготовка сервера 1 до подключе�
     load_env || true
     src=$(panel_src "$src") || die "не найден файл awg-cascade-panel"
     "$src" version >/dev/null 2>&1 || die "файл $src не запускается на этом сервере"
-    if [[ -f $AWG_DIR/$IF_UPLINK.conf ]]; then
+    if [[ -f $AWG_DIR/awguplink.conf || $(exit_count) -gt 0 ]]; then
         step "Каскад уже установлен: обновляю программу"
         cmd_panel_install "$src"
         return
@@ -2713,13 +3254,19 @@ remove_entry() {
     rm -f /etc/systemd/system/awg-cascade-proxy.service
     rm -f /etc/amnezia/amneziawg/awgwarp.conf
     rm -rf /opt/awg-cascade
-    tunnel_remove "$IF_UPLINK"
+    local i
+    for i in $(exit_ifaces); do
+        tunnel_remove "$i"
+        rm -f "$AWG_DIR/$i.conf"
+    done
     tunnel_remove "$IF_CLIENTS"
     if [[ $NO_SYSTEMD != 1 ]]; then
         systemctl disable --now awg-cascade-panel.service >/dev/null 2>&1 || true
         systemctl disable --now awg-cascade.timer >/dev/null 2>&1 || true
+        systemctl disable --now awg-cascade-watch.timer >/dev/null 2>&1 || true
         systemctl disable awg-cascade.service >/dev/null 2>&1 || true
-        rm -f "$UNIT_DIR/awg-cascade.service" "$UNIT_DIR/awg-cascade.timer" "$UNIT_DIR/awg-cascade-panel.service"
+        rm -f "$UNIT_DIR/awg-cascade.service" "$UNIT_DIR/awg-cascade.timer" "$UNIT_DIR/awg-cascade-panel.service" \
+            "$UNIT_DIR/awg-cascade-watch.service" "$UNIT_DIR/awg-cascade-watch.timer"
         systemctl daemon-reload
     fi
     ip rule del fwmark "$MARK/$MARK" table "$ROUTE_TABLE" 2>/dev/null || true
@@ -2748,21 +3295,32 @@ EOF
     rm -rf "$STATE"
 }
 
+remove_exit_side() { # на выходном сервере: туннель, агент статистики и его правило
+    if [[ $NO_SYSTEMD != 1 ]]; then
+        systemctl disable --now awg-cascade-agent.service >/dev/null 2>&1 || true
+        rm -f "$UNIT_DIR/awg-cascade-agent.service"
+        systemctl daemon-reload
+    fi
+    "${IPT[@]}" -D INPUT ! -i "$IF_EXIT" -p tcp --dport "$AGENT_PORT" -j DROP 2>/dev/null || true
+    "${IPT[@]}" -D INPUT -i "$IF_EXIT" -p tcp --dport "$AGENT_PORT" -j ACCEPT 2>/dev/null || true
+    tunnel_remove "$IF_EXIT"
+    rm -f "$AWG_DIR/$IF_EXIT.conf"
+}
+
+cmd_exit_teardown() { # внутренняя команда: выполняется на выходном сервере при его удалении из списка
+    need_root
+    [[ -f $AWG_DIR/$IF_EXIT.conf ]] || { ok "каскада на этом сервере уже нет"; return 0; }
+    remove_exit_side
+    ok "туннель каскада на этом сервере снят"
+}
+
 cmd_uninstall() {
     need_root
     [[ ${1:-} == --yes ]] || die "удаление сотрёт ключи и всех пользователей. Подтверди: awg-cascade uninstall --yes"
     if load_env; then
         remove_entry
     elif [[ -f $AWG_DIR/$IF_EXIT.conf ]]; then
-        if [[ $NO_SYSTEMD != 1 ]]; then
-            systemctl disable --now awg-cascade-agent.service >/dev/null 2>&1 || true
-            rm -f "$UNIT_DIR/awg-cascade-agent.service"
-            systemctl daemon-reload
-        fi
-        "${IPT[@]}" -D INPUT ! -i "$IF_EXIT" -p tcp --dport "$AGENT_PORT" -j DROP 2>/dev/null || true
-        "${IPT[@]}" -D INPUT -i "$IF_EXIT" -p tcp --dport "$AGENT_PORT" -j ACCEPT 2>/dev/null || true
-        tunnel_remove "$IF_EXIT"
-        rm -f "$AWG_DIR/$IF_EXIT.conf"
+        remove_exit_side
     else
         die "каскад на этом сервере не найден"
     fi
@@ -2788,7 +3346,6 @@ awg-cascade $VERSION: каскад AmneziaWG на двух серверах
   status                  состояние каскада
   check                   проверка всех звеньев
   routing                 применить маршруты и обновить список сетей
-  reconnect               переподключиться к серверу 2
   youtube exit            YouTube через сервер 2
   youtube direct          YouTube с сервера 1 без обхода
   youtube list            показать готовые способы обхода
@@ -2807,7 +3364,15 @@ awg-cascade $VERSION: каскад AmneziaWG на двух серверах
   route del АДРЕС         удалить своё правило
   route update            обновить списки сетей и доменов сервисов
   route check АДРЕС       узнать, через какой сервер идёт адрес
-  agent-install           поставить сбор статистики на сервер 2
+  exit list               выходные серверы (серверы 2) и их состояние
+  exit add IP [--ssh-port P] [--name НАЗВАНИЕ]
+                          добавить выходной сервер, пароль root спросит ssh
+  exit use N              направить зарубежный трафик через сервер N, он станет основным
+  exit del N              удалить сервер N из списка и снять с него туннель
+  exit rename N НАЗВАНИЕ  переименовать сервер
+  exit auto on|off        автопереключение, если сервер перестал отвечать
+  reconnect [N]           переподключиться к серверу 2 (по умолчанию к активному)
+  agent-install [N]       поставить сбор статистики на серверы 2
   uninstall --yes         удалить каскад с этого сервера
 EOF
 }
@@ -2821,13 +3386,14 @@ main() {
         setup-link) cmd_setup_link ;;
         install)    cmd_install "$@" ;;
         setup-exit) cmd_setup_exit ;;
+        exit-teardown) cmd_exit_teardown ;;
         routing)    cmd_routing ;;
         add)        cmd_add "$@" ;;
         show)       cmd_show "$@" ;;
         del)        cmd_del "$@" ;;
         disable)    cmd_disable "$@" ;;
         enable)     cmd_enable "$@" ;;
-        reconnect)  cmd_reconnect ;;
+        reconnect)  cmd_reconnect "$@" ;;
         youtube)    cmd_youtube "$@" ;;
         youtube-auto) cmd_youtube_auto "$@" ;;
         youtube-test) cmd_youtube_test "$@" ;;
@@ -2837,7 +3403,8 @@ main() {
         panel-password) cmd_panel_password ;;
         update)     cmd_update "$@" ;;
         route)      cmd_route "$@" ;;
-        agent-install)  cmd_agent_install ;;
+        agent-install)  cmd_agent_install "$@" ;;
+        exit)       cmd_exit "$@" ;;
         setup-agent)    cmd_setup_agent ;;
         agent-firewall) cmd_agent_firewall ;;
         list)       cmd_list ;;

@@ -19,6 +19,12 @@ t "пока нет администратора, ссылка показывае
 
 python3 -I "$HERE/seed-stats.py" "$AWGC_STATE/panel/stats.json" andrey
 
+# Второй выходной сервер для страницы «Серверы»: трафик через него не идёт, пока на него не переключились.
+exit2_up
+"${ENT[@]}" exit add $EXIT2_WAN --name "Финляндия" >"$W/add2.log" 2>&1; rc=$?
+t "второй выходной сервер добавлен" test $rc -eq 0
+in_ns exit2 "$E2E_BIN" agent --listen 10.87.3.1:8711 --tunnel-if awgexit >"$W/a2.log" 2>&1 &
+
 start_panel() { in_ns entry "$E2E_BIN" serve --state "$AWGC_STATE" --port "$PANEL_PORT" --base "/$PANEL_PATH" --host "$ENTRY_WAN" --cli "$BIN" --agent "$LINK_EXIT:8711" >"$W/p.log" 2>&1 & PANEL_PID=$!; }
 LINK_EXIT=10.87.2.1
 start_panel
@@ -36,7 +42,8 @@ sleep 28
 cat >"$W/ctl.sh" <<CTL
 #!/bin/bash
 case \$1 in
-  agent-stop) pkill -f "$E2E_BIN agent" ;;
+  agent-stop) pkill -f "$E2E_BIN agent --listen 10.87.2.1" ;;
+  world) ip netns exec client curl -s --max-time 5 "http://$WORLD_SITE:8080/" ;;
   agent-start) ip netns exec exit "$E2E_BIN" agent --listen 10.87.2.1:8711 --tunnel-if awgexit >/dev/null 2>&1 & ;;
   uplink-down) ip netns exec entry awg-quick down awguplink ;;
   panel-restart) pkill -f "$E2E_BIN serve"; sleep 1; ip netns exec entry "$E2E_BIN" serve --state "$AWGC_STATE" --port "$PANEL_PORT" --base "/$PANEL_PATH" --host "$ENTRY_WAN" --cli "$BIN" --agent "10.87.2.1:8711" >/dev/null 2>&1 & ;;

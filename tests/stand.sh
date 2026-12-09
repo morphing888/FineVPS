@@ -17,7 +17,7 @@ t() { # t "название" команда...
 in_ns() { local n=$1; shift; ip netns exec "$n" "$@"; }
 
 cleanup() {
-    for n in client entry exit inet; do
+    for n in client entry exit exit2 inet; do
         ip netns pids "$n" 2>/dev/null | xargs -r kill -9 2>/dev/null
         ip netns del "$n" 2>/dev/null
     done
@@ -153,6 +153,18 @@ client_up() { client_conf "$1"; in_ns client awg-quick up "$W/cl/client.conf" >/
 client_down() { in_ns client awg-quick down "$W/cl/client.conf" >/dev/null 2>&1; }
 seen() { in_ns "${2:-client}" curl -s --max-time 5 "http://$1:8080/"; }
 
+# Второй выходной сервер. Файловая система у пространств стенда общая, поэтому у exit2
+# свои каталоги настроек туннеля и сокетов wireguard-go, как у отдельного сервера.
+EXIT2_WAN=198.18.4.2
+exit2_up() {
+    ip netns add exit2; in_ns exit2 ip link set lo up
+    link exit2 $EXIT2_WAN 198.18.4.1
+    in_ns exit2 unshare -m --propagation private sh -c "mkdir -p /run/wireguard && mount -t tmpfs none /run/wireguard
+        mkdir -p '$AWGC_AWG_DIR' && mount -t tmpfs none '$AWGC_AWG_DIR'
+        exec /usr/sbin/sshd -p 22 -h '$W/host' -o PermitRootLogin=yes -o PidFile='$W/sshd2.pid' -o 'AcceptEnv AWGC_*' -o UsePAM=no"
+}
+
+if [[ -n ${UPGRADE:-} ]]; then . "$HERE/upgrade-stand.inc"; exit $?; fi
 if [[ -n ${BOOT:-} ]]; then . "$HERE/bootstrap-stand.inc"; exit $?; fi
 
 echo "--- установка ---"
@@ -230,6 +242,7 @@ t "настройки закрыты от других" test "$(stat -c %a "$AWG
 
 . "$HERE/youtube-stand.inc"
 . "$HERE/routes-stand.inc"
+. "$HERE/exits-stand.inc"
 
 echo "--- пустой список ---"
 client_up andrey
@@ -245,6 +258,7 @@ t "без --yes не удаляет" test $rc -ne 0
 "${ENT[@]}" uninstall --yes >/dev/null 2>&1
 t "правила сервера 1 убраны"  test "$(in_ns entry sh -c 'iptables-save | grep -c AWGC')" = 0
 t "маршруты сервера 1 убраны" test -z "$(in_ns entry ip rule | grep fwmark)"
+t "туннели ко всем серверам 2 убраны" test -z "$(in_ns entry ip -o link show | grep awgup)"
 t "набор сетей убран"         bash -c "! ip netns exec entry ipset list awgc_ru >/dev/null 2>&1"
 t "наборы маршрутов убраны"   bash -c "! ip netns exec entry ipset list -n | grep -q awgc_"
 t "сервер 1 выходит в сеть"   test "$(seen $WORLD_SITE entry)" = "$ENTRY_WAN"
