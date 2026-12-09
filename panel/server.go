@@ -226,6 +226,7 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /youtube", a.auth(a.youtube))
 	api.HandleFunc("POST /youtube/mode", a.auth(a.youtubeMode))
 	api.HandleFunc("POST /youtube/preset", a.auth(a.youtubePreset))
+	api.HandleFunc("POST /youtube/app-via2", a.auth(a.youtubeAppVia2))
 	api.HandleFunc("POST /youtube/mark", a.auth(a.youtubeMark))
 	api.HandleFunc("POST /youtube/auto", a.auth(func(w http.ResponseWriter, r *http.Request) { a.cliOK(w, r, "youtube-auto") }))
 	api.HandleFunc("POST /youtube/stop", a.auth(func(w http.ResponseWriter, r *http.Request) { a.cliOK(w, r, "youtube-stop") }))
@@ -638,6 +639,26 @@ func (a *App) youtubeMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if out, err := a.runCLI(r.Context(), "youtube", req.Mode); err != nil {
+		writeErr(w, http.StatusConflict, lastLine(out))
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// youtubeAppVia2 включает и выключает путь главной и поиска приложения через сервер 2.
+func (a *App) youtubeAppVia2(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		On *bool `json:"on"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil || req.On == nil {
+		writeErr(w, http.StatusBadRequest, "Неверный запрос")
+		return
+	}
+	arg := "off"
+	if *req.On {
+		arg = "on"
+	}
+	if out, err := a.runCLI(r.Context(), "youtube", "app-via2", arg); err != nil {
 		writeErr(w, http.StatusConflict, lastLine(out))
 		return
 	}

@@ -12,6 +12,17 @@ t "адрес YouTube попал в список" bash -c "ip netns exec entry i
 t "YouTube идёт с сервера 1"          test "$(seen $YT_SITE)" = "$ENTRY_WAN"
 t "другие зарубежные сайты через сервер 2" test "$(seen $WORLD_SITE)" = "$EXIT_WAN"
 t "российские сайты напрямую"         test "$(seen $RU_SITE)" = "$ENTRY_WAN"
+t "адрес приложения YouTube отвечает" test "$(name youtubei.googleapis.com)" = "$YT_APP_SITE"
+t "адрес приложения в обоих списках" bash -c "ip netns exec entry ipset test awgc_yta $YT_APP_SITE 2>&1 | grep -q 'is in set' && ip netns exec entry ipset test awgc_yt $YT_APP_SITE 2>&1 | grep -q 'is in set'"
+t "по умолчанию главная и поиск приложения через сервер 2" test "$(seen $YT_APP_SITE)" = "$EXIT_WAN"
+t "видео YouTube при этом с сервера 1" test "$(seen $YT_SITE)" = "$ENTRY_WAN"
+t "панель видит настройку" bash -c "'$BIN' youtube json | grep -q '\"appVia2\":true'"
+"${ENT[@]}" youtube app-via2 off >/dev/null 2>&1
+t "выключено: адрес приложения с сервера 1" test "$(seen $YT_APP_SITE)" = "$ENTRY_WAN"
+t "выключено: настройка сохранена" bash -c "grep -qx 'YOUTUBE_APP_VIA2=0' '$AWGC_STATE/cascade.env' && '$BIN' youtube json | grep -q '\"appVia2\":false'"
+t "неверное значение отклонено" bash -c "! ip netns exec entry '$BIN' youtube app-via2 maybe >/dev/null 2>&1"
+"${ENT[@]}" youtube app-via2 on >/dev/null 2>&1
+t "включено снова: через сервер 2" test "$(seen $YT_APP_SITE)" = "$EXIT_WAN"
 t "QUIC к YouTube отклоняется" bash -c "! ip netns exec client timeout 3 python3 -I -c \"
 import socket
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('$YT_SITE',443))
@@ -58,6 +69,11 @@ t "второй быстрый автоподбор не запускается"
 for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
 t "быстрый автоподбор завершился и подобрал способ" bash -c "'$BIN' youtube json | grep -q '\"auto\":.*\"state\":\"done\",\"result\":\"found\",\"best\":\"p2\"'"
 t "подобранный способ подходит приложениям" bash -c "'$BIN' youtube json | grep -q '\"bestApps\":true'"
+# Главная и поиск приложения через сервер 2: способам достаточно открывать видео.
+AWGC_AUTO_MOCK="" AWGC_AUTO_MOCK_WEB="t2,p1" "${ENT[@]}" youtube-auto >/dev/null 2>&1
+for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
+t "с адресом приложения через сервер 2 способ для браузера подходит всем" bash -c "'$BIN' youtube json | grep -q '\"result\":\"found\",\"best\":\"p1\",\"bestName\":\"[^\"]*\",\"bestApps\":true'"
+"${ENT[@]}" youtube app-via2 off >/dev/null 2>&1
 # Способы, которые открывают браузерные адреса, но не адрес приложений: выбирается подходящий всем.
 AWGC_AUTO_MOCK="p5" AWGC_AUTO_MOCK_WEB="t2,p1" "${ENT[@]}" youtube-auto >/dev/null 2>&1
 for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
@@ -66,6 +82,7 @@ t "отчёт отмечает способы только для браузер
 AWGC_AUTO_MOCK="" AWGC_AUTO_MOCK_WEB="t2,p1" "${ENT[@]}" youtube-auto >/dev/null 2>&1
 for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
 t "без способа для приложений выбран лучший для браузера с пометкой" bash -c "'$BIN' youtube json | grep -q '\"result\":\"found\",\"best\":\"t2\",\"bestName\":\"[^\"]*\",\"bestApps\":false'"
+"${ENT[@]}" youtube app-via2 on >/dev/null 2>&1
 # Вернуть состояние, с которого начинаются следующие проверки.
 AWGC_AUTO_MOCK="p2,p5" "${ENT[@]}" youtube-auto >/dev/null 2>&1
 for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
@@ -109,6 +126,8 @@ t "через tpws YouTube идёт с сервера 1" test "$(seen443)" = "$E
 t "соединение прошло через прокси" test "$(hits)" -eq 1
 t "другие порты мимо прокси" test "$(seen $YT_SITE)" = "$ENTRY_WAN"
 t "счётчик прокси не изменился" test "$(hits)" -eq 1
+t "адрес приложения мимо прокси, через сервер 2" test "$(in_ns client curl -s --max-time 5 "http://$YT_APP_SITE:443/")" = "$EXIT_WAN"
+t "прокси его не видел" test "$(hits)" -eq 1
 t "зарубежные сайты через сервер 2 при прокси" test "$(seen $WORLD_SITE)" = "$EXIT_WAN"
 "${ENT[@]}" youtube preset b1 >/dev/null 2>&1; rc=$?
 t "ByeDPI включается" test $rc -eq 0

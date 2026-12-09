@@ -130,6 +130,19 @@ func TestPresetAndMarkValidation(t *testing.T) {
 	}
 }
 
+func TestAppVia2Validation(t *testing.T) {
+	_, h := testApp(t)
+	ck := login(t, h)
+	for _, b := range []string{``, `{}`, `{"on":"yes"}`, `{"on":1}`, `[]`} {
+		if c := do(h, "POST", "/secret/api/youtube/app-via2", b, xhr, ck).Code; c != 400 {
+			t.Fatalf("%q: %d", b, c)
+		}
+	}
+	if c := do(h, "POST", "/secret/api/youtube/app-via2", `{"on":true}`, nil, ck).Code; c != 403 {
+		t.Fatal(c)
+	}
+}
+
 func TestRollupAndRetention(t *testing.T) {
 	var s []Bucket
 	for i := int64(0); i < 10; i++ {

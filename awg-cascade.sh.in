@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.2"
+VERSION="0.9.3"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -46,6 +46,10 @@ RULE_PRIO=8701
 MARK="0x100000"
 RU_SET="awgc_ru"
 YT_SET="awgc_yt"
+# Главная и поиск приложения YouTube. В России этот адрес глушат по имени, приёмы обхода
+# не помогают, а видео с сервера 1 идёт. Поэтому его можно отправить через сервер 2.
+YT_APP_SET="awgc_yta"
+YT_APP_DOMAINS="youtubei.googleapis.com"
 # Служебный адрес приложений YouTube: через него телефон получает главную, поиск и сведения о роликах.
 # Браузер ходит на www.youtube.com, поэтому способ обхода может подходить браузеру и не подходить приложению.
 YT_APP_URL="https://youtubei.googleapis.com/youtubei/v1/browse"
@@ -118,8 +122,8 @@ EXITS_DIR="$STATE/exits"
 EXIT_IP="" EXIT_SSH_PORT="22" EXIT_PORT="" ENTRY_IP="" ENTRY_PORT="" SAVED_RP_ALL=""
 EXIT_N="" EXIT_LABEL="" EXIT_KEYS="$KEYS" LINK_PARAMS="$STATE/link.params"
 ACTIVE_EXIT="" PRIMARY_EXIT="" AUTO_FAILOVER=0
-PANEL_PORT="" PANEL_PATH="" YOUTUBE_MODE="exit" YOUTUBE_PRESET=""
-YT_ON=0 YT_PROXY=0 YT_WARP=0 DNS_ON=0
+PANEL_PORT="" PANEL_PATH="" YOUTUBE_MODE="exit" YOUTUBE_PRESET="" YOUTUBE_APP_VIA2=1
+YT_ON=0 YT_PROXY=0 YT_WARP=0 YT_APP2=0 DNS_ON=0
 AGENT_PORT=8711
 SSH_DIR="" SSH_OPTS=() SSH_SECRET=""
 
@@ -313,8 +317,8 @@ save_env() {
             printf 'EXIT_IP=%q\nEXIT_SSH_PORT=%q\nEXIT_PORT=%q\n' "$EXIT_IP" "$EXIT_SSH_PORT" "$EXIT_PORT"
         fi
         printf 'ENTRY_IP=%q\nENTRY_PORT=%q\nSAVED_RP_ALL=%q\n' "$ENTRY_IP" "$ENTRY_PORT" "$SAVED_RP_ALL"
-        printf 'PANEL_PORT=%q\nPANEL_PATH=%q\nYOUTUBE_MODE=%q\nYOUTUBE_PRESET=%q\n' \
-            "$PANEL_PORT" "$PANEL_PATH" "$YOUTUBE_MODE" "$YOUTUBE_PRESET"
+        printf 'PANEL_PORT=%q\nPANEL_PATH=%q\nYOUTUBE_MODE=%q\nYOUTUBE_PRESET=%q\nYOUTUBE_APP_VIA2=%q\n' \
+            "$PANEL_PORT" "$PANEL_PATH" "$YOUTUBE_MODE" "$YOUTUBE_PRESET" "$YOUTUBE_APP_VIA2"
         printf 'ACTIVE_EXIT=%q\nPRIMARY_EXIT=%q\nAUTO_FAILOVER=%q\n' "$ACTIVE_EXIT" "$PRIMARY_EXIT" "$AUTO_FAILOVER"
     } >"$tmp"
     mv -f "$tmp" "$ENV_FILE"
@@ -735,6 +739,9 @@ apply_firewall() {
         "${IPT[@]}" -t mangle -A AWGC_PRE -i "$IF_CLIENTS" -p udp --dport 53 -j RETURN
         "${IPT[@]}" -t mangle -A AWGC_PRE -i "$IF_CLIENTS" -p tcp --dport 53 -j RETURN
     fi
+    if (( YT_APP2 )); then
+        route_jump "$YT_APP_SET" 2 # главная и поиск приложения: этот адрес с сервера 1 глушат
+    fi
     if (( YT_ON )); then
         if (( YT_WARP )); then
             "${IPT[@]}" -t mangle -A AWGC_PRE -i "$IF_CLIENTS" -m set --match-set "$YT_SET" dst -j MARK --set-xmark "$WARP_MARK/$WARP_MARK"
@@ -761,6 +768,9 @@ apply_firewall() {
         "${IPT[@]}" -t nat -A AWGC_DNS -i "$IF_CLIENTS" -p tcp --dport 53 -j DNAT --to-destination "$CLIENT_GW:53"
     fi
     if (( YT_PROXY )); then
+        if (( YT_APP2 )); then
+            "${IPT[@]}" -t nat -A AWGC_DNS -i "$IF_CLIENTS" -p tcp --dport 443 -m set --match-set "$YT_APP_SET" dst -j RETURN
+        fi
         "${IPT[@]}" -t nat -A AWGC_DNS -i "$IF_CLIENTS" -p tcp --dport 443 -m set --match-set "$YT_SET" dst -j REDIRECT --to-ports "$PROXY_PORT"
     fi
 }
@@ -802,7 +812,7 @@ routing_lock() {
 
 apply_all() {
     sysctl -q -w net.ipv4.ip_forward=1
-    YT_ON=0 YT_PROXY=0 YT_WARP=0 DNS_ON=0 TG_ON=0 TG_PORT=8443 TG_WEB_ON=0 TG_WEB_PORT=8085
+    YT_ON=0 YT_PROXY=0 YT_WARP=0 YT_APP2=0 DNS_ON=0 TG_ON=0 TG_PORT=8443 TG_WEB_ON=0 TG_WEB_PORT=8085
     local tg_cfg="$STATE/telegram/settings.json"
     if [[ -f "$tg_cfg" ]]; then
         if grep -q '"enabled":[[:space:]]*true' "$tg_cfg"; then TG_ON=1; fi
@@ -814,6 +824,7 @@ apply_all() {
         [[ -n "$wp" ]] && TG_WEB_PORT="$wp"
     fi
     ipset create "$YT_SET" hash:ip timeout 21600 -exist
+    ipset create "$YT_APP_SET" hash:ip timeout 21600 -exist
     routes_sets
     if dns_running; then DNS_ON=1; fi
     if [[ $YOUTUBE_MODE != exit ]]; then
@@ -823,6 +834,7 @@ apply_all() {
             warn "сервер имён не запущен: YouTube пока идёт через сервер 2"
         fi
     fi
+    if (( YT_ON )) && [[ $YOUTUBE_APP_VIA2 == 1 ]]; then YT_APP2=1; fi
     if (( YT_ON )) && [[ $YOUTUBE_MODE == bypass ]]; then
         case $(yt_engine) in
             proxy-*)
@@ -1326,11 +1338,14 @@ dns_conf() {
     # Строки по 20 доменов: у dnsmasq ограничена длина строки настройки.
     local n=0
     for d in $YT_DOMAINS; do
+        [[ " $YT_APP_DOMAINS " == *" $d "* ]] && continue
         if (( n % 20 == 0 )); then (( n == 0 )) || printf '/%s\n' "$YT_SET"; printf 'ipset='; fi
         printf '/%s' "$d"
         n=$((n + 1))
     done
     printf '/%s\n' "$YT_SET"
+    # Адрес приложения в обоих наборах: каким путём он пойдёт, решают правила, сервер имён не перезапускается.
+    for d in $YT_APP_DOMAINS; do printf 'ipset=/%s/%s,%s\n' "$d" "$YT_SET" "$YT_APP_SET"; done
     routes_dns_conf
 }
 
@@ -1571,6 +1586,22 @@ yt_set_mode() {
     esac
 }
 
+yt_set_app_via2() { # on|off
+    case $1 in
+        on)  YOUTUBE_APP_VIA2=1 ;;
+        off) YOUTUBE_APP_VIA2=0 ;;
+        *) die "использование: awg-cascade youtube app-via2 on|off" ;;
+    esac
+    save_env
+    routing_lock
+    apply_all
+    if (( YOUTUBE_APP_VIA2 )); then
+        ok "главная и поиск приложения YouTube идут через сервер 2"
+    else
+        ok "главная и поиск приложения YouTube идут тем же путём, что и видео"
+    fi
+}
+
 proxy_running() {
     if [[ $NO_SYSTEMD == 1 ]]; then
         local st
@@ -1753,8 +1784,10 @@ yt_json() {
     local dns=false nfq=false id group name desc _ first=1
     if dns_running; then dns=true; fi
     if nfq_running; then nfq=true; fi
-    printf '{"mode":"%s","preset":"%s","dns":%s,"nfq":%s,"directMark":"%s","presets":[' \
-        "$YOUTUBE_MODE" "$YOUTUBE_PRESET" "$dns" "$nfq" "$(preset_mark direct)"
+    local app2=false
+    if [[ $YOUTUBE_APP_VIA2 == 1 ]]; then app2=true; fi
+    printf '{"mode":"%s","preset":"%s","dns":%s,"nfq":%s,"appVia2":%s,"directMark":"%s","presets":[' \
+        "$YOUTUBE_MODE" "$YOUTUBE_PRESET" "$dns" "$nfq" "$app2" "$(preset_mark direct)"
     while IFS='|' read -r id group name desc _; do
         if (( ! first )); then printf ','; fi
         first=0
@@ -1775,6 +1808,7 @@ cmd_youtube() {
     need_root; need_entry
     case ${1:-status} in
         exit|direct|bypass) yt_set_mode "$1" ;;
+        app-via2) yt_set_app_via2 "${2:-}" ;;
         preset) yt_set_preset "${2:-}" ;;
         mark) yt_mark "${2:-}" "${3:-}" ;;
         list) yt_presets | awk -F'|' '{printf "%-5s %-24s %s\n", $1, $2, $3}' ;;
@@ -1785,8 +1819,11 @@ cmd_youtube() {
                 direct) say "Сейчас YouTube идёт напрямую с сервера 1, без обхода" ;;
                 bypass) say "Сейчас YouTube идёт с сервера 1 через обход" ;;
             esac
+            if [[ $YOUTUBE_MODE != exit && $YOUTUBE_APP_VIA2 == 1 ]]; then
+                say "Главная и поиск приложения YouTube идут через сервер 2"
+            fi
             ;;
-        *) die "использование: awg-cascade youtube exit|direct|list|preset ИМЯ|status" ;;
+        *) die "использование: awg-cascade youtube exit|direct|bypass|list|preset ИМЯ|app-via2 on|off|status" ;;
     esac
 }
 
@@ -1984,7 +2021,7 @@ yt_auto_probe() { # $1=preset_id -> "мс приложения", где прил
         t1=$(su -s /bin/bash nobody -c "curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -A 'Mozilla/5.0' -w '%{http_code} %{time_total}' 'https://www.youtube.com/generate_204' 2>/dev/null" || true)
         t2=$(su -s /bin/bash nobody -c "curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -A 'Mozilla/5.0' -w '%{http_code} %{time_total}' 'https://redirector.googlevideo.com/' 2>/dev/null" || true)
         t3=$(su -s /bin/bash nobody -c "curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -A 'Mozilla/5.0' -w '%{http_code} %{time_total}' 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' 2>/dev/null" || true)
-        if yt_app_probe nobody >/dev/null; then apps=1; fi
+        if [[ $YOUTUBE_APP_VIA2 != 1 ]] && yt_app_probe nobody >/dev/null; then apps=1; fi
         iptables -t mangle -D OUTPUT -p tcp --dport 443 -m owner --uid-owner 65534 -j MARK --set-xmark 0x80000/0x80000 2>/dev/null || true
         iptables -t nat -D OUTPUT -p tcp --dport 443 -m owner --uid-owner 65534 -j DNAT --to-destination "$CLIENT_GW:$PROXY_PORT" 2>/dev/null || true
         read -r c1 s1 <<<"$t1"
@@ -1999,7 +2036,7 @@ yt_auto_probe() { # $1=preset_id -> "мс приложения", где прил
         if m1=$(yt_auto_probe_url "https://www.youtube.com/generate_204" "") \
            && m2=$(yt_auto_probe_url "https://redirector.googlevideo.com/" "") \
            && m3=$(yt_auto_probe_url "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" ""); then
-            if yt_app_probe "" >/dev/null; then apps=1; fi
+            if [[ $YOUTUBE_APP_VIA2 != 1 ]] && yt_app_probe "" >/dev/null; then apps=1; fi
             printf '%d %d\n' "$(( (m1 + m2 + m3) / 3 ))" "$apps"
             return 0
         fi
@@ -2050,6 +2087,8 @@ yt_auto_run() {
         if (( ok_activate )) && res=$(yt_auto_probe "$id"); then
             read -r ms apps <<<"$res"
             apps=${apps:-0}
+            # Главная и поиск приложения идут через сервер 2: способу достаточно открывать видео.
+            if [[ $YOUTUBE_APP_VIA2 == 1 ]]; then apps=1; fi
             local st=web
             (( apps )) && st=ok
             printf '%s|%s|%s|%s|%d\n' "$id" "$group" "$name" "$st" "$ms" >>"$YT_DIR/auto.items"
@@ -3436,6 +3475,10 @@ in_set() { ipset test "$1" "$2" >/dev/null 2>&1; }
 route_why() { # повторяет порядок правил в apply_firewall
     local ip=$1 dns=0 t id tt
     if dns_running; then dns=1; fi
+    if (( dns )) && [[ $YOUTUBE_MODE != exit && $YOUTUBE_APP_VIA2 == 1 ]] && in_set "$YT_APP_SET" "$ip"; then
+        printf '2|YouTube: главная и поиск приложения'
+        return
+    fi
     if (( dns )) && in_set "$YT_SET" "$ip"; then
         if [[ $YOUTUBE_MODE == exit ]]; then printf '2|YouTube'; else printf '1|YouTube'; fi
         return
@@ -3678,6 +3721,7 @@ nat AWGC_DNS PREROUTING
 EOF
     ipset destroy "$RU_SET" 2>/dev/null || true
     ipset destroy "$YT_SET" 2>/dev/null || true
+    ipset destroy "$YT_APP_SET" 2>/dev/null || true
     local set
     for set in $(ipset list -n 2>/dev/null | grep -E '^awgc_(s_|c[12])'); do ipset destroy "$set" 2>/dev/null || true; done
     if [[ -n $SAVED_RP_ALL ]]; then

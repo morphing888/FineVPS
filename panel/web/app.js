@@ -1660,6 +1660,20 @@ async function setPreset(id) {
   await api("youtube/preset", { method: "POST", body: { id } });
   toast("Способ включён. Переподключи VPN на устройстве и проверь видео.");
 }
+function appVia2Row(on) {
+  const row = el("div", "opt" + (on ? " active" : ""));
+  const info = el("div"), title = el("div", "opt-title");
+  title.append(document.createTextNode("Главная и поиск приложения через сервер 2"));
+  title.append(el("span", "tag " + (on ? "on" : "off"), on ? "Включено" : "Выключено"));
+  info.append(title, el("div", "opt-desc", "В приложении YouTube на телефонах главная и поиск идут через сервер 2, а видео остаётся на сервере 1. С сервера 1 этот адрес глушат, и без этого приложение показывает пустую главную. Трафика через сервер 2 немного, но приложение может показывать рекламу."));
+  const side = el("div", "opt-side");
+  side.append(ytBtn(on ? "Выключить" : "Включить", async () => {
+    await api("youtube/app-via2", { method: "POST", body: { on: !on } });
+    toast("Готово. Переподключи VPN на телефоне и перезапусти приложение YouTube.");
+  }));
+  row.append(info, side);
+  return row;
+}
 function renderYoutube(y) {
   ytData = y;
   if (document.querySelector("#page-youtube button:focus")) return;
@@ -1667,6 +1681,7 @@ function renderYoutube(y) {
     optRow({ name: "Через сервер 2", desc: "Самый надёжный вариант. Российский сервер не участвует в обходе.", active: y.mode === "exit", run: () => setMode("exit") }),
     optRow({ name: "С сервера 1 без обхода", desc: "YouTube идёт напрямую. Подойдёт, если хостер его не замедляет.", active: y.mode === "direct", mark: y.directMark, markId: "direct", run: () => setMode("direct"), next: () => setPreset(y.presets[0].id) }),
   );
+  if (y.mode !== "exit") $("yt-base").append(appVia2Row(y.appVia2 === true));
   renderAuto(y.auto || { state: "idle", items: [] }, y);
   const blocks = [];
   let box = null, head = null;
@@ -1690,7 +1705,7 @@ function renderAuto(a, y) {
   const row = el("div", "opt" + (a.state === "running" ? " active" : ""));
   const info = el("div"), title = el("div", "opt-title");
   title.append(document.createTextNode("Автоподбор стратегии (быстрый)"));
-  let desc = "За 1–2 минуты проверяет все готовые стратегии (tpws, zapret2 nfqws2, ByeDPI) на соединениях к YouTube, Google Video и служебному адресу приложений YouTube. Включает лучшую: сначала ту, что подходит и браузеру, и приложениям на телефонах.";
+  let desc = "За 1–2 минуты проверяет все готовые стратегии (tpws, zapret2 nfqws2, ByeDPI) на соединениях к YouTube, Google Video и служебному адресу приложений YouTube. Включает лучшую: сначала ту, что подходит и браузеру, и приложениям на телефонах." + (y && y.appVia2 ? " Главная и поиск приложения идут через сервер 2, поэтому способу достаточно открывать видео." : "");
   if (a.state === "running") {
     const pct = a.total > 0 ? Math.round((a.current / a.total) * 100) : 0;
     title.append(el("span", "tag brand", `Проверка ${a.current || 1} из ${a.total || 16}`));
@@ -1700,7 +1715,7 @@ function renderAuto(a, y) {
     bar.append(fill);
     info.append(title, el("div", "opt-desc", desc), bar);
   } else {
-    const appsNote = " Но служебный адрес приложений YouTube с сервера 1 не открылся ни с одной стратегией: в браузере YouTube будет работать, а приложение на телефоне может не показывать главную и поиск. Для телефонов надёжнее режим «Через сервер 2».";
+    const appsNote = " Но служебный адрес приложений YouTube с сервера 1 не открылся ни с одной стратегией: в браузере YouTube будет работать, а приложение на телефоне может не показывать главную и поиск. Для телефонов включи выше «Главная и поиск приложения через сервер 2».";
     if (a.state === "done" && a.result === "found") {
       title.append(el("span", "tag on", "Подобрана: " + (a.bestName || a.best)));
       if (a.bestApps === false) title.append(el("span", "tag warn", "Только для браузера"));
