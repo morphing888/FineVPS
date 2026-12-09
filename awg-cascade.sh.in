@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.0"
+VERSION="0.9.1"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -46,8 +46,40 @@ RULE_PRIO=8701
 MARK="0x100000"
 RU_SET="awgc_ru"
 YT_SET="awgc_yt"
-YT_DOMAINS="youtube.com youtu.be yt.be googlevideo.com ytimg.com ggpht.com youtube-nocookie.com youtubei.googleapis.com yt3.googleusercontent.com"
+# Служебный адрес приложений YouTube: через него телефон получает главную, поиск и сведения о роликах.
+# Браузер ходит на www.youtube.com, поэтому способ обхода может подходить браузеру и не подходить приложению.
+YT_APP_URL="https://youtubei.googleapis.com/youtubei/v1/browse"
+# Домены YouTube: основные и список geosite:youtube (v2fly/domain-list-community), им пользуется Xray.
+# В нём есть служебные адреса приложений и региональные домены.
+YT_DOMAINS="youtube.com youtu.be yt.be googlevideo.com ytimg.com ggpht.com youtube-nocookie.com
+youtubei.googleapis.com yt3.googleusercontent.com wide-youtube.l.google.com withyoutube.com
+youtube-ui.l.google.com youtube.ae youtube.al youtube.am youtube.at youtube.az youtube.ba
+youtube.be youtube.bg youtube.bh youtube.bo youtube.by youtube.ca youtube.cat youtube.ch youtube.cl
+youtube.co youtube.co.ae youtube.co.at youtube.co.cr youtube.co.hu youtube.co.id youtube.co.il
+youtube.co.in youtube.co.jp youtube.co.ke youtube.co.kr youtube.co.ma youtube.co.nz youtube.co.th
+youtube.co.tz youtube.co.ug youtube.co.uk youtube.co.ve youtube.co.za youtube.co.zw youtube.com.ar
+youtube.com.au youtube.com.az youtube.com.bd youtube.com.bh youtube.com.bo youtube.com.br
+youtube.com.by youtube.com.co youtube.com.do youtube.com.ec youtube.com.ee youtube.com.eg
+youtube.com.es youtube.com.gh youtube.com.gr youtube.com.gt youtube.com.hk youtube.com.hn
+youtube.com.hr youtube.com.jm youtube.com.jo youtube.com.kw youtube.com.lb youtube.com.lv
+youtube.com.ly youtube.com.mk youtube.com.mt youtube.com.mx youtube.com.my youtube.com.ng
+youtube.com.ni youtube.com.om youtube.com.pa youtube.com.pe youtube.com.ph youtube.com.pk
+youtube.com.pt youtube.com.py youtube.com.qa youtube.com.ro youtube.com.sa youtube.com.sg
+youtube.com.sv youtube.com.tn youtube.com.tr youtube.com.tw youtube.com.ua youtube.com.uy
+youtube.com.ve youtube.cr youtube.cz youtube.de youtube.dk youtube.ee youtube.es youtube.fi
+youtube.fr youtube.ge youtube.googleapis.com youtube.gr youtube.gt youtube.hk youtube.hr youtube.hu
+youtube.ie youtube.in youtube.iq youtube.is youtube.it youtube.jo youtube.jp youtube.kr youtube.kz
+youtube.la youtube.lk youtube.lt youtube.lu youtube.lv youtube.ly youtube.ma youtube.md youtube.me
+youtube.mk youtube.mn youtube.mx youtube.my youtube.ng youtube.ni youtube.nl youtube.no youtube.pa
+youtube.pe youtube.ph youtube.pk youtube.pl youtube.pr youtube.pt youtube.qa youtube.ro youtube.rs
+youtube.ru youtube.sa youtube.se youtube.sg youtube.si youtube.sk youtube.sn youtube.soy youtube.sv
+youtube.tn youtube.tv youtube.ua youtube.ug youtube.uy youtube.vn youtubeeducation.com
+youtubeembeddedplayer.googleapis.com youtubefanfest.com youtubegaming.com youtubego.co.id
+youtubego.co.in youtubego.com youtubego.com.br youtubego.id youtubego.in youtubekids.com
+youtubemobilesupport.com"
 DNS_TUNNELED="1.1.1.1 8.8.8.8"
+# Публичные серверы зашифрованного DNS: Cloudflare, Google, Quad9, Яндекс, AdGuard, OpenDNS
+DOH_SERVERS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 77.88.8.8 77.88.8.1 94.140.14.14 94.140.15.15 208.67.222.222 208.67.220.220"
 DNS_FALLBACK="77.88.8.8"
 ZAPRET_VER="@@ZVER@@"
 ZAPRET_SHA="@@ZSHA@@"
@@ -677,8 +709,15 @@ apply_firewall() {
 
     own_chain filter AWGC_FORWARD FORWARD
     if (( DNS_ON )); then
-        # Закрытый DNS не должен обходить наш сервер имён.
+        # Закрытый DNS не должен обходить наш сервер имён: DoT на 853, DoH и DoQ к известным
+        # серверам на 443. Устройство получает отказ и возвращается к обычным запросам.
         "${IPT[@]}" -A AWGC_FORWARD -i "$IF_CLIENTS" -p tcp --dport 853 -j REJECT
+        "${IPT[@]}" -A AWGC_FORWARD -i "$IF_CLIENTS" -p udp --dport 853 -j REJECT
+        local doh
+        for doh in $DOH_SERVERS; do
+            "${IPT[@]}" -A AWGC_FORWARD -i "$IF_CLIENTS" -d "$doh" -p tcp --dport 443 -j REJECT --reject-with tcp-reset
+            "${IPT[@]}" -A AWGC_FORWARD -i "$IF_CLIENTS" -d "$doh" -p udp --dport 443 -j REJECT
+        done
     fi
     if (( YT_ON )); then
         # QUIC к YouTube заменяем на TCP: обходы работают с TCP.
@@ -805,6 +844,7 @@ apply_all() {
 cmd_routing() {
     need_root; need_entry
     routing_lock
+    dns_sync
     apply_all
     if refresh_zone; then
         load_ipset
@@ -847,28 +887,51 @@ ssh_open_key() { # только по ключу, без пароля: для у�
     ssh_connect -o BatchMode=yes 2>/dev/null
 }
 
+ssh_reason() { # ответ ssh из файла -> понятная причина
+    local f=$1 last
+    last=$(grep -v '^Warning: Permanently added' "$f" 2>/dev/null | grep . | tail -n 1)
+    if grep -qiE 'REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed' "$f"; then
+        printf 'у сервера %s сменился ключ SSH: его переустанавливали? Выполни на сервере 1: ssh-keygen -R %s' "$EXIT_IP" "$EXIT_IP"
+    elif grep -qiE 'password has expired|required to change your password|change your password immediately' "$f"; then
+        printf 'хостинг требует сменить пароль root при первом входе. Зайди на сервер %s вручную, задай новый пароль и подключи сервер с ним' "$EXIT_IP"
+    elif grep -qi 'Permission denied' "$f"; then
+        printf 'сервер %s не пустил root с этим паролем. Проверь пароль. Если он верный, на сервере запрещён вход root по паролю: в /etc/ssh/sshd_config и /etc/ssh/sshd_config.d/ нужны PermitRootLogin yes и PasswordAuthentication yes, затем systemctl restart ssh' "$EXIT_IP"
+    elif grep -qi 'Connection refused' "$f"; then
+        printf 'на сервере %s порт %s закрыт: SSH не запущен или работает на другом порту' "$EXIT_IP" "$EXIT_SSH_PORT"
+    elif grep -qiE 'timed out|No route to host|Network is unreachable' "$f"; then
+        printf 'сервер %s не отвечает на порту %s с сервера 1. Проверь IP и порт. Если со своего компьютера сервер открывается, а с сервера 1 нет, соединения между ними режет хостинг или провайдер' "$EXIT_IP" "$EXIT_SSH_PORT"
+    elif grep -qiE 'Connection closed|Connection reset|kex_exchange_identification' "$f"; then
+        printf 'сервер %s оборвал соединение на порту %s: на нём не SSH, сработала защита от перебора паролей (fail2ban) или соединение режут по пути' "$EXIT_IP" "$EXIT_SSH_PORT"
+    else
+        printf 'не удалось подключиться к root@%s:%s. Проверь IP, порт и пароль%s' "$EXIT_IP" "$EXIT_SSH_PORT" "${last:+. Ответ ssh: $last}"
+    fi
+}
+
 ssh_open() {
     SSH_DIR=$(mktemp -d)
     SSH_OPTS=(-o "ControlPath=$SSH_DIR/c" -o StrictHostKeyChecking=accept-new
               -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=8
               -p "$EXIT_SSH_PORT" "${SSH_EXTRA[@]}")
-    local key="$KEYS/exit_ssh" fail
-    fail="не удалось подключиться к root@$EXIT_IP:$EXIT_SSH_PORT. Проверь IP, порт и пароль. Если этот сервер переустанавливали, выполни на сервере 1: ssh-keygen -R $EXIT_IP"
+    local key="$KEYS/exit_ssh" err="$SSH_DIR/err"
     if [[ -s $key ]]; then
         SSH_OPTS+=(-i "$key")
-        if ssh_connect -o BatchMode=yes 2>/dev/null; then
+        if ssh_connect -o BatchMode=yes 2>"$err"; then
             ok "подключился к серверу 2 по ключу"
             return 0
+        fi
+        # Сервер не отвечает или сменил ключ: пароль тут не поможет.
+        if grep -qiE 'timed out|No route to host|Network is unreachable|Connection refused|HOST IDENTIFICATION HAS CHANGED|Host key verification failed' "$err"; then
+            die "$(ssh_reason "$err")"
         fi
     fi
     if [[ -n $SSH_SECRET ]]; then
         # Пароль из панели: только в памяти, ssh спрашивает его у этой же программы.
         CASCADE_ASKPASS=1 CASCADE_SSH_SECRET=$SSH_SECRET SSH_ASKPASS=$SELF SSH_ASKPASS_REQUIRE=force \
-            ssh_connect -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password,keyboard-interactive 2>/dev/null \
-            || die "$fail"
+            ssh_connect -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password,keyboard-interactive 2>"$err" \
+            || die "$(ssh_reason "$err")"
     else
         alert_password "$EXIT_IP"
-        ssh_connect || die "$fail"
+        ssh_connect 2>"$err" || die "$(ssh_reason "$err")"
     fi
     SSH_SECRET=""
     ok "подключился к серверу 2"
@@ -965,7 +1028,7 @@ EOF
 [Interface]
 PrivateKey = $priv
 Address = $ip/32
-DNS = 1.1.1.1, 8.8.8.8
+DNS = $CLIENT_GW, 1.1.1.1
 MTU = $TUNNEL_MTU
 $(cat "$STATE/clients.params")
 
@@ -1257,8 +1320,16 @@ dns_conf() {
     printf 'port=53\nlisten-address=%s\nbind-dynamic\nno-resolv\nno-hosts\nstrict-order\ncache-size=2000\n' "$CLIENT_GW"
     printf 'user=root\npid-file=%s\n' "$YT_DIR/dnsmasq.pid"
     for s in $DNS_TUNNELED $DNS_FALLBACK; do printf 'server=%s\n' "$s"; done
-    printf 'ipset='
-    for d in $YT_DOMAINS; do printf '/%s' "$d"; done
+    # Не отдавать устройствам сведения о зашифрованном DNS. Иначе iPhone (DDR, resolver.arpa)
+    # и Firefox (use-application-dns.net) сами переходят на него, и каскад перестаёт видеть их запросы.
+    printf 'local=/resolver.arpa/\nlocal=/use-application-dns.net/\n'
+    # Строки по 20 доменов: у dnsmasq ограничена длина строки настройки.
+    local n=0
+    for d in $YT_DOMAINS; do
+        if (( n % 20 == 0 )); then (( n == 0 )) || printf '/%s\n' "$YT_SET"; printf 'ipset='; fi
+        printf '/%s' "$d"
+        n=$((n + 1))
+    done
     printf '/%s\n' "$YT_SET"
     routes_dns_conf
 }
@@ -1471,11 +1542,7 @@ yt_set_mode() {
     case $mode in
         exit)
             engines_stop
-            if routes_need_dns; then
-                dns_start || warn "сервер имён не запустился: маршруты по доменам пока не работают"
-            else
-                dns_stop
-            fi
+            dns_sync
             ;;
         direct)
             install_yt_deps
@@ -1773,7 +1840,7 @@ yt_test_run() {
         cd "$ZAPRET_DIR"
         BATCH=1 TEST=standard FWTYPE=nftables IPVS=4 SCANLEVEL=quick REPEATS=2 PARALLEL=0 \
         ENABLE_HTTP=0 ENABLE_HTTPS_TLS12=1 ENABLE_HTTPS_TLS13=1 ENABLE_HTTP3=0 \
-        DOMAINS="www.youtube.com redirector.googlevideo.com i.ytimg.com" \
+        DOMAINS="www.youtube.com redirector.googlevideo.com i.ytimg.com youtubei.googleapis.com" \
         timeout 3000 sh ./blockcheck2.sh
     ) >"$YT_DIR/blockcheck.log" 2>&1 || true
     fi
@@ -1826,8 +1893,9 @@ yt_auto_state() {
 }
 
 yt_auto_json() {
-    local st res="" best="" best_name="" cur=0 tot=0 cur_id="" cur_name="" started=0 first=1 id group name st_item ms
+    local st res="" best="" best_name="" cur=0 tot=0 cur_id="" cur_name="" started=0 first=1 id group name st_item ms apps=false
     st=$(yt_auto_state)
+    if [[ $(cat "$YT_DIR/auto.best_apps" 2>/dev/null) == 1 ]]; then apps=true; fi
     if [[ -s $YT_DIR/auto.result ]]; then res=$(cat "$YT_DIR/auto.result"); fi
     if [[ -s $YT_DIR/auto.best ]]; then best=$(cat "$YT_DIR/auto.best"); fi
     if [[ -s $YT_DIR/auto.best_name ]]; then best_name=$(cat "$YT_DIR/auto.best_name"); fi
@@ -1835,8 +1903,8 @@ yt_auto_json() {
     if [[ -s $YT_DIR/auto.progress ]]; then
         IFS='|' read -r cur tot cur_id cur_name <"$YT_DIR/auto.progress" || true
     fi
-    printf '{"state":"%s","result":"%s","best":"%s","bestName":"%s","current":%d,"total":%d,"currentId":"%s","currentName":"%s","started":%d,"items":[' \
-        "$st" "$res" "$best" "$best_name" "${cur:-0}" "${tot:-0}" "$cur_id" "$cur_name" "${started:-0}"
+    printf '{"state":"%s","result":"%s","best":"%s","bestName":"%s","bestApps":%s,"current":%d,"total":%d,"currentId":"%s","currentName":"%s","started":%d,"items":[' \
+        "$st" "$res" "$best" "$best_name" "$apps" "${cur:-0}" "${tot:-0}" "$cur_id" "$cur_name" "${started:-0}"
     if [[ -s $YT_DIR/auto.items ]]; then
         while IFS='|' read -r id group name st_item ms; do
             [[ -z $id ]] && continue
@@ -1861,14 +1929,32 @@ yt_auto_probe_url() { # $1=url $2=extra_curl_args -> выводит время �
     awk -v t="${ms:-0}" 'BEGIN {printf "%d\n", (t * 1000 < 1 ? 1 : t * 1000)}'
 }
 
-yt_auto_probe() { # $1=preset_id -> выводит среднее/общее время в мс или return 1
-    local id=$1 eng t1 t2
-    if [[ -n ${AWGC_AUTO_MOCK:-} ]]; then
-        sleep 0.15
-        if [[ ",$AWGC_AUTO_MOCK," == *",$id,"* ]]; then
-            printf '42\n'
-            return 0
+yt_app_probe() { # проверка адреса приложений; $1=пользователь или пусто -> время в мс или return 1
+    local out code t
+    if [[ -x $PANEL_BIN ]]; then
+        # Приветствие как у приложения: TLS 1.3 с длинным обменом ключами, HTTP/2.
+        if [[ -n ${1:-} ]]; then
+            out=$(su -s /bin/bash "$1" -c "'$PANEL_BIN' probe -timeout 4s '$YT_APP_URL'" 2>/dev/null) || true
+        else
+            out=$("$PANEL_BIN" probe -timeout 4s "$YT_APP_URL" 2>/dev/null) || true
         fi
+    elif [[ -n ${1:-} ]]; then
+        out=$(su -s /bin/bash "$1" -c "curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -w '%{http_code} %{time_total}' '$YT_APP_URL' 2>/dev/null" || true)
+    else
+        out=$(curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -w '%{http_code} %{time_total}' "$YT_APP_URL" 2>/dev/null || true)
+    fi
+    read -r code t <<<"$out"
+    # Любой ответ сервера годится: важно, что соединение не заглушили.
+    [[ $code =~ ^[1-5][0-9][0-9]$ ]] || return 1
+    awk -v t="${t:-0}" 'BEGIN {printf "%d\n", (t * 1000 < 1 ? 1 : t * 1000)}'
+}
+
+yt_auto_probe() { # $1=preset_id -> "мс приложения", где приложения 1 или 0; return 1, если не работает и браузер
+    local id=$1 eng apps=0
+    if [[ -n ${AWGC_AUTO_MOCK:-}${AWGC_AUTO_MOCK_WEB:-} ]]; then
+        sleep 0.15
+        if [[ ",${AWGC_AUTO_MOCK:-}," == *",$id,"* ]]; then printf '42 1\n'; return 0; fi
+        if [[ ",${AWGC_AUTO_MOCK_WEB:-}," == *",$id,"* ]]; then printf '40 0\n'; return 0; fi
         return 1
     fi
     if [[ $id == direct ]]; then
@@ -1894,13 +1980,14 @@ yt_auto_probe() { # $1=preset_id -> выводит среднее/общее в�
         t1=$(su -s /bin/bash nobody -c "curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -A 'Mozilla/5.0' -w '%{http_code} %{time_total}' 'https://www.youtube.com/generate_204' 2>/dev/null" || true)
         t2=$(su -s /bin/bash nobody -c "curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -A 'Mozilla/5.0' -w '%{http_code} %{time_total}' 'https://redirector.googlevideo.com/' 2>/dev/null" || true)
         t3=$(su -s /bin/bash nobody -c "curl -4 -sS -o /dev/null --connect-timeout 2 --max-time 4 -A 'Mozilla/5.0' -w '%{http_code} %{time_total}' 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' 2>/dev/null" || true)
+        if yt_app_probe nobody >/dev/null; then apps=1; fi
         iptables -t mangle -D OUTPUT -p tcp --dport 443 -m owner --uid-owner 65534 -j MARK --set-xmark 0x80000/0x80000 2>/dev/null || true
         iptables -t nat -D OUTPUT -p tcp --dport 443 -m owner --uid-owner 65534 -j DNAT --to-destination "$CLIENT_GW:$PROXY_PORT" 2>/dev/null || true
         read -r c1 s1 <<<"$t1"
         read -r c2 s2 <<<"$t2"
         read -r c3 s3 <<<"$t3"
         if [[ $c1 =~ ^(200|204|301|302)$ && $c2 =~ ^(200|204|301|302|400|403|404)$ && $c3 =~ ^(200|204|206|301|302|404)$ ]]; then
-            awk -v a="${s1:-0}" -v b="${s2:-0}" -v c="${s3:-0}" 'BEGIN {m = (a + b + c) / 3 * 1000; printf "%d\n", (m < 1 ? 1 : m)}'
+            awk -v a="${s1:-0}" -v b="${s2:-0}" -v c="${s3:-0}" -v p="$apps" 'BEGIN {m = (a + b + c) / 3 * 1000; printf "%d %d\n", (m < 1 ? 1 : m), p}'
             return 0
         fi
         return 1
@@ -1908,7 +1995,8 @@ yt_auto_probe() { # $1=preset_id -> выводит среднее/общее в�
         if m1=$(yt_auto_probe_url "https://www.youtube.com/generate_204" "") \
            && m2=$(yt_auto_probe_url "https://redirector.googlevideo.com/" "") \
            && m3=$(yt_auto_probe_url "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" ""); then
-            printf '%d\n' "$(( (m1 + m2 + m3) / 3 ))"
+            if yt_app_probe "" >/dev/null; then apps=1; fi
+            printf '%d %d\n' "$(( (m1 + m2 + m3) / 3 ))" "$apps"
             return 0
         fi
         return 1
@@ -1931,6 +2019,7 @@ yt_auto_run() {
     : >"$YT_DIR/auto.result"
     : >"$YT_DIR/auto.best"
     : >"$YT_DIR/auto.best_name"
+    : >"$YT_DIR/auto.best_apps"
     trap 'iptables -t mangle -D OUTPUT -p tcp --dport 443 -m owner --uid-owner 65534 -j MARK --set-xmark 0x80000/0x80000 2>/dev/null || true; iptables -t nat -D OUTPUT -p tcp --dport 443 -m owner --uid-owner 65534 -j DNAT --to-destination "$CLIENT_GW:$PROXY_PORT" 2>/dev/null || true; if [[ $(cat "$YT_DIR/auto.state" 2>/dev/null) == running ]]; then printf "failed\n" >"$YT_DIR/auto.state"; fi' EXIT
     install_yt_deps
     zapret_install
@@ -1939,7 +2028,7 @@ yt_auto_run() {
     local was_mode=$YOUTUBE_MODE was_preset=$YOUTUBE_PRESET
     local -a list=()
     mapfile -t list < <(yt_auto_candidates)
-    local tot=${#list[@]} idx=0 line id group name ms best_id="" best_name="" best_ms=999999
+    local tot=${#list[@]} idx=0 line id group name ms res apps best_id="" best_name="" best_ms=999999 best_apps=0 best_dir=0
 
     for line in "${list[@]}"; do
         idx=$(( idx + 1 ))
@@ -1954,25 +2043,29 @@ yt_auto_run() {
             if yt_set_preset "$id" >/dev/null 2>&1; then ok_activate=1; fi
         fi
 
-        if (( ok_activate )) && ms=$(yt_auto_probe "$id"); then
-            printf '%s|%s|%s|ok|%d\n' "$id" "$group" "$name" "$ms" >>"$YT_DIR/auto.items"
+        if (( ok_activate )) && res=$(yt_auto_probe "$id"); then
+            read -r ms apps <<<"$res"
+            apps=${apps:-0}
+            local st=web
+            (( apps )) && st=ok
+            printf '%s|%s|%s|%s|%d\n' "$id" "$group" "$name" "$st" "$ms" >>"$YT_DIR/auto.items"
             yt_mark "$id" good >/dev/null 2>&1 || true
-            if [[ $id == direct ]]; then
-                best_id="direct"
-                best_name="$name"
-                best_ms="$ms"
-                # Если напрямую без обхода уже отлично работает, не тратим время на все остальные.
-                if [[ -z ${AWGC_AUTO_FULL:-} ]]; then break; fi
-            elif [[ -z $best_id ]] || (( ms < best_ms )); then
-                best_id="$id"
-                best_name="$name"
-                best_ms="$ms"
+            # Лучший: сначала подходящий и приложениям, затем без обхода, затем самый быстрый.
+            local dir=0
+            [[ $id == direct ]] && dir=1
+            if [[ -z $best_id ]] || (( apps > best_apps )) \
+               || (( apps == best_apps && dir > best_dir )) \
+               || (( apps == best_apps && dir == best_dir && ms < best_ms )); then
+                best_id="$id" best_name="$name" best_ms="$ms" best_apps=$apps best_dir=$dir
             fi
+            # Если без обхода работает и браузер, и приложение, остальное проверять незачем.
+            if [[ $id == direct ]] && (( apps )) && [[ -z ${AWGC_AUTO_FULL:-} ]]; then break; fi
         else
             printf '%s|%s|%s|fail|0\n' "$id" "$group" "$name" >>"$YT_DIR/auto.items"
         fi
     done
 
+    printf '%s\n' "${best_apps:-0}" >"$YT_DIR/auto.best_apps"
     if [[ $best_id == direct ]]; then
         printf 'nobypass\n' >"$YT_DIR/auto.result"
         printf 'direct\n' >"$YT_DIR/auto.best"
@@ -2006,6 +2099,7 @@ cmd_youtube_auto() {
     : >"$YT_DIR/auto.result"
     : >"$YT_DIR/auto.best"
     : >"$YT_DIR/auto.best_name"
+    : >"$YT_DIR/auto.best_apps"
     : >"$YT_DIR/auto.items"
     printf '0|16||\n' >"$YT_DIR/auto.progress"
     printf 'running\n' >"$YT_DIR/auto.state"
@@ -2855,13 +2949,12 @@ routes_need_dns() {
     [[ -s $ROUTES_DIR/custom ]] && awk '$2 !~ /^[0-9.\/]+$/ {f = 1} END {exit !f}' "$ROUTES_DIR/custom"
 }
 
-dns_sync() { # сервер имён нужен YouTube и маршрутам по доменам
-    if [[ $YOUTUBE_MODE != exit ]] || routes_need_dns; then
-        install_yt_deps
-        dns_start || warn "сервер имён не запустился: маршруты по доменам пока не работают"
-    else
-        dns_stop
-    fi
+dns_sync() {
+    # Сервер имён работает всегда. Через него устройства узнают адреса, а каскад по ответам
+    # направляет YouTube и сайты из «Маршрутов» нужным путём. Без изменений не перезапускается.
+    if dns_running && [[ -f $YT_DIR/dnsmasq.conf ]] && cmp -s <(dns_conf) "$YT_DIR/dnsmasq.conf"; then return 0; fi
+    ( install_yt_deps ) || true
+    dns_start || warn "сервер имён не запустился: устройства пока спрашивают адреса у 1.1.1.1 напрямую"
 }
 
 route_jump() { # набор, сервер
@@ -3009,12 +3102,24 @@ route_set() {
     ok "$(svc_field "$id" 2): $(target_name "$t")"
 }
 
+net_error() { # почему адрес или подсеть не подходит
+    local v=$1 m
+    if [[ $v =~ ^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\.([0-9]{1,2})$ ]]; then
+        printf 'в подсети нужна косая черта: %s/%s. Похоже, вместо неё стоит точка (в русской раскладке клавиша «/» печатает точку)' \
+            "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    elif [[ $v == */* ]] && valid_ipv4 "${v%/*}" && m=${v#*/} && [[ $m =~ ^[0-9]{1,2}$ ]] && (( 10#$m < 8 )); then
+        printf 'подсеть %s слишком широкая: можно не шире /8' "$v"
+    else
+        printf 'неверный адрес или подсеть: %s. Пример: 203.0.113.10 или 203.0.113.0/24' "$v"
+    fi
+}
+
 route_add() {
     local v t=${2:-}
     v=$(route_norm "${1:-}")
     [[ $t =~ ^[12]$ ]] || die "укажи сервер: 1 или 2"
     if is_net "$v"; then
-        valid_net "$v" || die "неверный адрес или подсеть: $v. Подсеть не шире /8"
+        valid_net "$v" || die "$(net_error "$v")"
     else
         valid_domain "$v" || die "неверный адрес сайта: $v"
     fi
