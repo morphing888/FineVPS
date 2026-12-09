@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.1"
+VERSION="0.9.2"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -84,7 +84,7 @@ DNS_FALLBACK="77.88.8.8"
 ZAPRET_VER="@@ZVER@@"
 ZAPRET_SHA="@@ZSHA@@"
 ZAPRET_DIR="${AWGC_ZAPRET_DIR:-/opt/zapret2}"
-TOOL_DIR=/opt/awg-cascade
+TOOL_DIR="${AWGC_TOOL_DIR:-/opt/awg-cascade}"
 ZAPRET1_VER="72.13"
 ZAPRET1_SHA="25c74e6c5f48963fa244c2955e76694a07c39447245a0457e2efdc74b3317e68"
 BYEDPI_VER="17.3"
@@ -1792,7 +1792,11 @@ cmd_youtube() {
 
 zapret_install() {
     [[ $SKIP_PACKAGES == 1 ]] && return 0
-    if [[ -f $ZAPRET_DIR/.version && $(cat "$ZAPRET_DIR/.version") == "$ZAPRET_VER" ]]; then return 0; fi
+    # Своя версия или новее (обновлена из панели) остаётся: откатывать её назад незачем.
+    if [[ -x $ZAPRET_DIR/nfq2/nfqws2 && -f $ZAPRET_DIR/.version ]] \
+       && [[ $(printf '%s\n%s\n' "$(cat "$ZAPRET_DIR/.version")" "$ZAPRET_VER" | sort -V | tail -n 1) == "$(cat "$ZAPRET_DIR/.version")" ]]; then
+        return 0
+    fi
     local tmp url
     tmp=$(mktemp -d)
     url="https://github.com/bol-van/zapret2/releases/download/v$ZAPRET_VER/zapret2-v$ZAPRET_VER.tar.gz"
@@ -2127,6 +2131,289 @@ cmd_youtube_stop() {
         printf 'failed\n' >"$YT_DIR/test.state"
     fi
     say "Подбор остановлен"
+}
+
+# ---------- программы обхода: проверка и обновление ----------
+# Последние выпуски узнаёт панель (release-asset): она читает сведения GitHub и его контрольную сумму файла.
+# Без контрольной суммы файл не ставится. Если обновлённая программа сейчас работает, включённый способ
+# проверяется до и после обновления; стало хуже, и прежняя версия возвращается.
+
+tools_table() { # номер|название|репозиторий|шаблон файла
+    cat <<'EOF'
+zapret2|zapret2 (nfqws2)|bol-van/zapret2|^zapret2-v[0-9.]+\.tar\.gz$
+tpws|tpws (zapret)|bol-van/zapret|^zapret-v[0-9.]+\.tar\.gz$
+byedpi|ByeDPI|hufrea/byedpi|^byedpi-[0-9.]+-x86_64\.tar\.gz$
+wgcf|wgcf (WARP)|ViRb3/wgcf|^wgcf_[0-9.]+_linux_amd64$
+EOF
+}
+
+tool_field() { tools_table | awk -F'|' -v id="$1" -v n="$2" '$1 == id {print $n}'; }
+
+tool_installed() { # версия установленной программы или пусто
+    case $1 in
+        zapret2) [[ -x $ZAPRET_DIR/nfq2/nfqws2 ]] && cat "$ZAPRET_DIR/.version" 2>/dev/null ;;
+        tpws)    [[ -x $TOOL_DIR/tpws ]] && { cat "$TOOL_DIR/tpws.version" 2>/dev/null || echo "$ZAPRET1_VER"; } ;;
+        byedpi)  [[ -x $TOOL_DIR/ciadpi ]] && { cat "$TOOL_DIR/ciadpi.version" 2>/dev/null || echo "$BYEDPI_VER"; } ;;
+        wgcf)    [[ -x $TOOL_DIR/wgcf ]] && { cat "$TOOL_DIR/wgcf.version" 2>/dev/null || echo "$WGCF_VER"; } ;;
+    esac
+    return 0
+}
+
+tool_in_use() { # программа сейчас работает для YouTube
+    [[ $YOUTUBE_MODE == bypass ]] || return 1
+    case $1 in
+        zapret2) [[ $(yt_engine) == nfq ]] ;;
+        tpws)    [[ $(preset_field "$YOUTUBE_PRESET" 5) == proxy-tpws ]] ;;
+        byedpi)  [[ $(preset_field "$YOUTUBE_PRESET" 5) == proxy-byedpi ]] ;;
+        *)       return 1 ;;
+    esac
+}
+
+ver_newer() { # $1 новее $2
+    [[ -n $1 && $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
+}
+
+tool_version_of() { # номер тег имя_файла -> версия в том виде, в каком её пишет программа
+    case $1 in
+        byedpi) local v=${3#byedpi-}; printf '%s' "${v%-x86_64.tar.gz}" ;;
+        *)      printf '%s' "${2#v}" ;;
+    esac
+}
+
+tools_check() {
+    [[ -x $PANEL_BIN ]] || die "для проверки обновлений нужна панель: awg-cascade panel-install"
+    local dir="$STATE/tools" id name repo pat out tag file url sha ver
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    : >"$dir/latest.tmp"
+    while IFS='|' read -r id name repo pat; do
+        if out=$("$PANEL_BIN" release-asset -repo "$repo" -asset "$pat" 2>&1); then
+            IFS=$'\t' read -r tag file url sha <<<"$out"
+            ver=$(tool_version_of "$id" "$tag" "$file")
+            [[ $ver =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || { printf '%s|||||версия не распознана\n' "$id" >>"$dir/latest.tmp"; continue; }
+            printf '%s|%s|%s|%s|%s|\n' "$id" "$ver" "$file" "$url" "$sha" >>"$dir/latest.tmp"
+            local have
+            have=$(tool_installed "$id")
+            say "$name: последняя $ver, установлена ${have:-нет}"
+        else
+            out=${out//|/ }
+            printf '%s|||||%s\n' "$id" "${out:0:200}" >>"$dir/latest.tmp"
+            warn "$name: $out"
+        fi
+    done < <(tools_table)
+    mv -f "$dir/latest.tmp" "$dir/latest"
+    date +%s >"$dir/checked"
+}
+
+tool_latest_field() { awk -F'|' -v id="$1" -v n="$2" '$1 == id {print $n}' "$STATE/tools/latest" 2>/dev/null; }
+
+json_str() { # строка для JSON: без кавычек, обратной косой черты и управляющих знаков
+    local v=${1//\\/ }
+    v=${v//\"/\'}
+    printf '%s' "$v" | tr -d '\000-\037'
+}
+
+tools_json() {
+    local dir="$STATE/tools" id name repo pat inst latest err first=1 checked=0 st="idle" res=""
+    [[ -s $dir/checked ]] && checked=$(cat "$dir/checked")
+    [[ -s $dir/job.state ]] && st=$(cat "$dir/job.state")
+    if [[ $st == running ]] && ! tools_job_active; then st=failed; fi
+    [[ -s $dir/job.result ]] && res=$(cat "$dir/job.result")
+    printf '{"checked":%d,"job":{"state":"%s","result":"%s"},"items":[' "$checked" "$st" "$(json_str "$res")"
+    while IFS='|' read -r id name repo pat; do
+        inst=$(tool_installed "$id")
+        latest=$(tool_latest_field "$id" 2)
+        err=$(tool_latest_field "$id" 6)
+        local newer=false used=false
+        if [[ -n $inst ]] && ver_newer "$latest" "$inst"; then newer=true; fi
+        if tool_in_use "$id"; then used=true; fi
+        (( first )) || printf ','
+        first=0
+        printf '{"id":"%s","name":"%s","repo":"%s","installed":"%s","latest":"%s","newer":%s,"inUse":%s,"error":"%s"}' \
+            "$id" "$name" "$repo" "$(json_str "$inst")" "$(json_str "$latest")" "$newer" "$used" "$(json_str "$err")"
+    done < <(tools_table)
+    printf ']}\n'
+}
+
+tools_job_active() {
+    if [[ $NO_SYSTEMD == 1 ]]; then pgrep -f 'tools update .* --run' >/dev/null 2>&1; else systemctl is-active --quiet awg-cascade-tools.service; fi
+}
+
+tools_probe() { # включённый способ: "мс приложения" или return 1
+    if [[ -n ${AWGC_TOOLS_PROBE:-} ]]; then bash -c "$AWGC_TOOLS_PROBE"; return; fi
+    if [[ $YOUTUBE_MODE == bypass ]]; then yt_auto_probe "$YOUTUBE_PRESET"; else return 1; fi
+}
+
+tool_place() { # номер файл -> ставит программу из скачанного файла, прежнюю кладёт рядом с .prev
+    local id=$1 f=$2 ver=$3 tmp
+    tmp=$(mktemp -d)
+    case $id in
+        zapret2)
+            rm -rf "$ZAPRET_DIR.new"
+            mkdir -p "$ZAPRET_DIR.new"
+            tar -xzf "$f" -C "$ZAPRET_DIR.new" --strip-components=1 --no-same-owner || { rm -rf "$tmp" "$ZAPRET_DIR.new"; return 1; }
+            chmod -R a+rX "$ZAPRET_DIR.new"
+            if [[ $SKIP_PACKAGES != 1 ]]; then
+                (cd "$ZAPRET_DIR.new" && sh ./install_bin.sh >/dev/null) || { rm -rf "$tmp" "$ZAPRET_DIR.new"; return 1; }
+            fi
+            [[ -x $ZAPRET_DIR.new/nfq2/nfqws2 ]] || { rm -rf "$tmp" "$ZAPRET_DIR.new"; return 1; }
+            # Настройки способа обхода живут внутри каталога zapret2: переносим их.
+            if [[ -d $ZAPRET_DIR/awgc ]]; then cp -a "$ZAPRET_DIR/awgc" "$ZAPRET_DIR.new/"; fi
+            printf '%s\n' "$ver" >"$ZAPRET_DIR.new/.version"
+            rm -rf "$ZAPRET_DIR.prev"
+            if [[ -d $ZAPRET_DIR ]]; then mv "$ZAPRET_DIR" "$ZAPRET_DIR.prev"; fi
+            mv "$ZAPRET_DIR.new" "$ZAPRET_DIR"
+            ;;
+        tpws|byedpi|wgcf)
+            local bin src
+            case $id in
+                tpws)   bin=tpws
+                        tar -xzf "$f" -C "$tmp" --no-same-owner --wildcards '*/binaries/linux-x86_64/tpws' || { rm -rf "$tmp"; return 1; }
+                        src=$(find "$tmp" -type f -name tpws | head -n 1) ;;
+                byedpi) bin=ciadpi
+                        tar -xzf "$f" -C "$tmp" --no-same-owner ciadpi-x86_64 || { rm -rf "$tmp"; return 1; }
+                        src="$tmp/ciadpi-x86_64" ;;
+                wgcf)   bin=wgcf; src=$f ;;
+            esac
+            [[ -s $src ]] || { rm -rf "$tmp"; return 1; }
+            mkdir -p "$TOOL_DIR"
+            if [[ -x $TOOL_DIR/$bin ]]; then
+                cp -p "$TOOL_DIR/$bin" "$TOOL_DIR/$bin.prev"
+                cp -p "$TOOL_DIR/$bin.version" "$TOOL_DIR/$bin.version.prev" 2>/dev/null || rm -f "$TOOL_DIR/$bin.version.prev"
+            fi
+            install -m 755 "$src" "$TOOL_DIR/$bin.new"
+            mv -f "$TOOL_DIR/$bin.new" "$TOOL_DIR/$bin"
+            printf '%s\n' "$ver" >"$TOOL_DIR/$bin.version"
+            ;;
+    esac
+    rm -rf "$tmp"
+}
+
+tool_restore() { # вернуть прежнюю версию
+    case $1 in
+        zapret2)
+            [[ -d $ZAPRET_DIR.prev ]] || return 1
+            rm -rf "$ZAPRET_DIR"
+            mv "$ZAPRET_DIR.prev" "$ZAPRET_DIR"
+            ;;
+        tpws|byedpi|wgcf)
+            local bin=$1
+            [[ $1 == byedpi ]] && bin=ciadpi
+            [[ -f $TOOL_DIR/$bin.prev ]] || return 1
+            mv -f "$TOOL_DIR/$bin.prev" "$TOOL_DIR/$bin"
+            if [[ -f $TOOL_DIR/$bin.version.prev ]]; then mv -f "$TOOL_DIR/$bin.version.prev" "$TOOL_DIR/$bin.version"; else rm -f "$TOOL_DIR/$bin.version"; fi
+            ;;
+    esac
+}
+
+tools_restart_engine() {
+    [[ -n ${AWGC_TOOLS_PROBE:-} ]] && return 0 # стенд: проверка способа подменена, программы ненастоящие
+    engines_stop
+    engine_start
+    routing_lock
+    apply_all
+    exec 9>&-
+    sleep 2
+}
+
+tool_update_one() { # номер -> 0 обновлено или уже последняя, 1 ошибка, 2 откат
+    local id=$1 name inst ver file url sha dl before="" after="" bweb=0 bapps=0 aweb=0 aapps=0 used=0
+    name=$(tool_field "$id" 2)
+    inst=$(tool_installed "$id")
+    ver=$(tool_latest_field "$id" 2)
+    file=$(tool_latest_field "$id" 3)
+    url=$(tool_latest_field "$id" 4)
+    sha=$(tool_latest_field "$id" 5)
+    if [[ -z $inst ]]; then say "$name: не установлена, обновлять нечего"; return 0; fi
+    if [[ -z $ver ]]; then warn "$name: последняя версия неизвестна, сначала проверь обновления"; return 1; fi
+    if ! ver_newer "$ver" "$inst"; then ok "$name: установлена последняя версия $inst"; return 0; fi
+    [[ $sha =~ ^[0-9a-f]{64}$ ]] || { warn "$name: нет контрольной суммы, обновление остановлено"; return 1; }
+    say "== $name: $inst → $ver =="
+    if tool_in_use "$id"; then
+        used=1
+        if before=$(tools_probe); then bweb=1; [[ ${before#* } == 1 ]] && bapps=1; fi
+        say "  до обновления: браузер $( (( bweb )) && echo работает || echo не работает), приложения $( (( bapps )) && echo работают || echo не работают)"
+    fi
+    dl=$(mktemp -d)
+    if ! curl -fsSL --retry 3 --connect-timeout 15 -o "$dl/$file" "$url"; then
+        rm -rf "$dl"; warn "$name: не удалось скачать $file"; return 1
+    fi
+    if ! printf '%s  %s\n' "$sha" "$dl/$file" | sha256sum -c --status; then
+        rm -rf "$dl"; warn "$name: контрольная сумма не совпала, обновление остановлено"; return 1
+    fi
+    ok "  скачано, контрольная сумма совпала"
+    if ! tool_place "$id" "$dl/$file" "$ver"; then
+        rm -rf "$dl"; warn "$name: новая версия не подходит для этого сервера, оставлена $inst"; return 1
+    fi
+    rm -rf "$dl"
+    if (( used )); then
+        tools_restart_engine
+        if after=$(tools_probe); then aweb=1; [[ ${after#* } == 1 ]] && aapps=1; fi
+        say "  после обновления: браузер $( (( aweb )) && echo работает || echo не работает), приложения $( (( aapps )) && echo работают || echo не работают)"
+        if (( aweb < bweb || aapps < bapps )); then
+            warn "$name $ver работает хуже, возвращаю $inst"
+            tool_restore "$id" || warn "$name: прежняя версия не нашлась"
+            tools_restart_engine
+            return 2
+        fi
+    fi
+    ok "$name обновлена: $inst → $ver"
+    return 0
+}
+
+tools_update() { # номер или all
+    local what=$1 id rc failed=0 rolled=0 done_list="" res
+    mkdir -p "$STATE/tools"
+    printf 'running\n' >"$STATE/tools/job.state"
+    : >"$STATE/tools/job.result"
+    trap 'if [[ $(cat "$STATE/tools/job.state" 2>/dev/null) == running ]]; then printf "failed\n" >"$STATE/tools/job.state"; fi' EXIT
+    for id in $(tools_table | cut -d'|' -f1); do
+        [[ $what == all || $what == "$id" ]] || continue
+        rc=0
+        tool_update_one "$id" || rc=$?
+        case $rc in
+            0) ;;
+            2) rolled=1; done_list+="$(tool_field "$id" 2): возвращена прежняя версия. " ;;
+            *) failed=1; done_list+="$(tool_field "$id" 2): не обновлена. " ;;
+        esac
+    done
+    if (( rolled || failed )); then res=${done_list% }; else res="ok"; fi
+    printf '%s\n' "$res" >"$STATE/tools/job.result"
+    printf 'done\n' >"$STATE/tools/job.state"
+    (( ! rolled && ! failed ))
+}
+
+cmd_tools() {
+    need_root; need_entry
+    local sub=${1:-json}
+    [[ $# -gt 0 ]] && shift
+    case $sub in
+        json)  tools_json ;;
+        check) tools_check ;;
+        update)
+            local what=${1:-all}
+            [[ $what == all || -n $(tool_field "$what" 1) ]] || die "неизвестная программа: $what. Есть: all $(tools_table | cut -d'|' -f1 | tr '\n' ' ')"
+            if [[ ${2:-} == --run ]]; then tools_update "$what"; return; fi
+            if tools_job_active || yt_auto_active || yt_test_active; then die "сейчас идёт обновление или подбор способа, подожди"; fi
+            if [[ ${2:-} == --start ]]; then
+                mkdir -p "$STATE/tools"
+                printf 'running\n' >"$STATE/tools/job.state"
+                : >"$STATE/tools/job.result"
+                : >"$STATE/tools/job.log"
+                if [[ $NO_SYSTEMD == 1 ]]; then
+                    setsid "$BIN" tools update "$what" --run >>"$STATE/tools/job.log" 2>&1 </dev/null &
+                else
+                    systemctl reset-failed awg-cascade-tools.service >/dev/null 2>&1 || true
+                    systemd-run --quiet --unit=awg-cascade-tools --collect \
+                        /bin/bash -c 'exec "$0" tools update "$1" --run >>"$2" 2>&1 </dev/null' "$BIN" "$what" "$STATE/tools/job.log"
+                fi
+                say "Обновление запущено. Журнал: $STATE/tools/job.log"
+                return 0
+            fi
+            tools_update "$what"
+            ;;
+        *) die "команды: tools json | check | update [all|zapret2|tpws|byedpi|wgcf]" ;;
+    esac
 }
 
 # ---------- прокси Telegram (MTProto + Web/CDN) ----------
@@ -3469,6 +3756,8 @@ awg-cascade $VERSION: каскад AmneziaWG на двух серверах
   route del АДРЕС         удалить своё правило
   route update            обновить списки сетей и доменов сервисов
   route check АДРЕС       узнать, через какой сервер идёт адрес
+  tools check             узнать на GitHub последние версии zapret2, tpws, ByeDPI и wgcf
+  tools update [ИМЯ|all]  обновить программы обхода; если способ стал работать хуже, вернуть прежнюю
   exit list               выходные серверы (серверы 2) и их состояние
   exit add IP [--ssh-port P] [--name НАЗВАНИЕ]
                           добавить выходной сервер, пароль root спросит ssh
@@ -3510,6 +3799,7 @@ main() {
         route)      cmd_route "$@" ;;
         agent-install)  cmd_agent_install "$@" ;;
         exit)       cmd_exit "$@" ;;
+        tools)      cmd_tools "$@" ;;
         setup-agent)    cmd_setup_agent ;;
         agent-firewall) cmd_agent_firewall ;;
         list)       cmd_list ;;

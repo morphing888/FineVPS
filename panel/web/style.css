@@ -320,6 +320,8 @@ dialog h2 { font-size: 18px; margin: 0 0 12px; overflow-wrap: anywhere; }
 .sheet-item { display: flex; align-items: center; gap: 14px; height: 52px; padding: 0 14px; background: transparent; border: 0; border-radius: var(--r-field); color: var(--ink); font-size: 15.5px; text-align: left; }
 .sheet-item svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .sheet-item:hover { background: var(--hover); }
+.tab .upd-dot, .sheet-item .upd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); margin-left: auto; flex: none; }
+.head-buttons { margin-top: 0; flex: none; }
 @media (max-width: 960px) {
   .more-tab { display: flex; }
   .side nav .tab[data-page="telegram"], .side nav .tab[data-page="servers"], .side nav .tab[data-page="updates"] { display: none; }

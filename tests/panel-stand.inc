@@ -25,6 +25,9 @@ exit2_up
 t "второй выходной сервер добавлен" test $rc -eq 0
 in_ns exit2 "$E2E_BIN" agent --listen 10.87.3.1:8711 --tunnel-if awgexit >"$W/a2.log" 2>&1 &
 
+# Программы обхода для раздела «Обновления»: панель берёт выпуски с поддельного GitHub.
+. "$HERE/tools-fake.inc"
+
 start_panel() { in_ns entry "$E2E_BIN" serve --state "$AWGC_STATE" --port "$PANEL_PORT" --base "/$PANEL_PATH" --host "$ENTRY_WAN" --cli "$BIN" --agent "$LINK_EXIT:8711" >"$W/p.log" 2>&1 & PANEL_PID=$!; }
 LINK_EXIT=10.87.2.1
 start_panel

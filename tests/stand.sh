@@ -256,6 +256,7 @@ t "настройки закрыты от других" test "$(stat -c %a "$AWG
 . "$HERE/youtube-stand.inc"
 . "$HERE/routes-stand.inc"
 . "$HERE/exits-stand.inc"
+. "$HERE/tools-stand.inc"
 
 echo "--- пустой список ---"
 client_up andrey

@@ -18,11 +18,11 @@ import (
 	"time"
 )
 
-const version = "0.9.1"
+const version = "0.9.2"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "команды: serve, agent, set-password, setup-token, probe, version")
+		fmt.Fprintln(os.Stderr, "команды: serve, agent, set-password, setup-token, probe, release-asset, version")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -38,6 +38,8 @@ func main() {
 		cmdSetupToken(os.Args[2:])
 	case "probe":
 		cmdProbe(os.Args[2:])
+	case "release-asset":
+		cmdReleaseAsset(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, "неизвестная команда:", os.Args[1])
 		os.Exit(2)
@@ -124,6 +126,7 @@ func cmdServe(args []string) {
 		log.Fatal(err)
 	}
 	go app.watchUplink(ctx)
+	go app.watchTools(ctx, 3*time.Minute)
 	srv, err := app.Server()
 	if err != nil {
 		log.Fatal(err)
