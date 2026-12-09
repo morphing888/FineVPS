@@ -143,6 +143,10 @@ type Collector struct {
 	prevPub   map[string]Counter
 	tg        *tgproxy.Service
 	prevProxy map[string]tgproxy.UserStats
+	exits     map[int]*exitLive // сведения агентов всех серверов 2
+	prevIf    map[string]Counter
+	upAcc     Counter // накопленный трафик через все туннели к серверам 2
+	s2ID      int               // сервер, чьи счётчики в prevS2
 }
 
 func NewCollector(cfg Config) *Collector {
@@ -257,11 +261,11 @@ func (c *Collector) peerCounters() (map[string]Counter, map[string]int64) {
 	return tr, hs
 }
 
-func (c *Collector) readAgent() *Host {
-	if c.cfg.Agent == "" {
+func (c *Collector) readAgentAt(addr string) *Host {
+	if addr == "" {
 		return nil
 	}
-	r, err := c.http.Get("http://" + c.cfg.Agent + "/stats")
+	r, err := c.http.Get("http://" + addr + "/stats")
 	if err != nil {
 		return nil
 	}
@@ -279,9 +283,47 @@ func (c *Collector) readAgent() *Host {
 func (c *Collector) sample(t time.Time) {
 	wan := defaultIf()
 	dev := readNetDev()
-	host := readHost(c.cfg.UplinkIf)
-	s1, cl, up := dev[wan], dev[c.cfg.ClientsIf], dev[c.cfg.UplinkIf]
-	s2 := c.readAgent()
+	ex := readExits(c.cfg.State)
+	uplink, s2ID := c.cfg.UplinkIf, 0
+	var s2 *Host
+	var up Counter
+	if len(ex.Items) == 0 {
+		up = dev[uplink]
+		s2 = c.readAgentAt(c.cfg.Agent)
+	} else {
+		// Трафик через сервер 2: сумма туннелей ко всем серверам, график сервера 2: активный.
+		// Прирост считается по каждому туннелю отдельно: добавление или удаление сервера не даёт скачка.
+		uplink, s2ID = exitIface(ex.Active), ex.Active
+		seen := map[string]Counter{}
+		c.mu.Lock()
+		for _, e := range ex.Items {
+			name := exitIface(e.ID)
+			d, ok := dev[name]
+			if !ok {
+				continue
+			}
+			if p, ok := c.prevIf[name]; ok {
+				rx, tx := deltaC(d, &p)
+				c.upAcc.Rx += rx
+				c.upAcc.Tx += tx
+			}
+			seen[name] = d
+		}
+		c.prevIf = seen
+		up = c.upAcc
+		c.mu.Unlock()
+		hosts := c.pollExits(ex, t)
+		c.noteExits(hosts, t)
+		s2 = hosts[ex.Active]
+	}
+	host := readHost(uplink)
+	s1, cl := dev[wan], dev[c.cfg.ClientsIf]
+	c.mu.Lock()
+	if c.s2ID != s2ID {
+		c.prevS2 = nil // счётчики другого сервера: прирост считать не от чего
+		c.s2ID = s2ID
+	}
+	c.mu.Unlock()
 	transfer, hand := c.peerCounters()
 	names := userPubs(c.cfg.State)
 	var pStats map[string]tgproxy.UserStats

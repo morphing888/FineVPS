@@ -526,7 +526,7 @@ func (s *Service) applyLocked(cfg Config) error {
 
 	upstreamDev := ""
 	if cfg.Upstream == "cascade" {
-		upstreamDev = "awguplink"
+		upstreamDev = activeUplink(s.stateDir)
 	}
 
 	rawAddr := cfg.RawAddr

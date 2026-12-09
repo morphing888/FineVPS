@@ -129,7 +129,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await pg.click('.tab[data-page="traffic"]');
   await t("схема показывает скорость и связь", async () => {
     await pg.waitForFunction(() => /бит\/с/.test(document.querySelector('.route-wide [data-v="via"]').textContent));
-    await pg.waitForFunction(() => document.querySelector('.route-wide [data-v="s2state"]').textContent === "на связи");
+    // Выходных серверов два: вместо «на связи» схема называет тот, через который идёт трафик.
+    await pg.waitForFunction(() => document.querySelector('.route-wide [data-v="s2state"]').textContent === "198.18.3.2");
+    assert.match(await pg.textContent("#s2-hint"), /Сейчас: 198\.18\.3\.2/);
     assert.ok(await pg.locator('.route-wide .flow.on').count() >= 2);
     const box = await pg.locator('.route-wide [data-flow="via"]').boundingBox();
     assert.ok(box && box.width > 20, "горизонтальная дорожка должна быть видна");
@@ -274,9 +276,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   });
 
   await pg.click('.tab[data-page="servers"]');
-  await t("видны оба сервера", async () => {
-    await pg.waitForFunction(() => /Память/.test(document.getElementById("host-2").textContent));
+  const exitRow = name => pg.locator(".exit", { has: pg.locator(".exit-title", { hasText: name }) });
+  await t("видны сервер 1 и оба выходных сервера", async () => {
+    await pg.waitForFunction(() => document.querySelectorAll("#exits .exit").length === 2 && /Память/.test(document.getElementById("exits").textContent));
     assert.match(await pg.textContent("#host-1"), /Память/);
+    assert.match(await exitRow("198.18.3.2").textContent(), /Через него идёт трафик/);
+    assert.match(await exitRow("Финляндия").textContent(), /На связи/);
+    assert.ok(await exitRow("Финляндия").getByRole("button", { name: "Переключить на него" }).isVisible());
   });
   await t("проверка каскада из панели", async () => {
     await pg.click("#btn-check");
@@ -287,16 +293,64 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   if (SHOTS) await pg.screenshot({ path: SHOTS + "/servers.png", fullPage: true });
   await t("без агента страница объясняет, что делать", async () => {
     ctl("agent-stop");
-    await pg.waitForFunction(() => /agent-install/.test(document.getElementById("host-2").textContent), null, { timeout: 15000 });
+    await pg.waitForFunction(() => /agent-install 1/.test(document.getElementById("exits").textContent), null, { timeout: 15000 });
     ctl("agent-start");
-    await pg.waitForFunction(() => /Память/.test(document.getElementById("host-2").textContent), null, { timeout: 15000 });
+    await pg.waitForFunction(() => !/agent-install 1/.test(document.getElementById("exits").textContent), null, { timeout: 15000 });
   });
+  await t("переименование выходного сервера", async () => {
+    await exitRow("198.18.3.2").getByRole("button", { name: "Переименовать" }).click();
+    await pg.fill("#rename-input", "  ");
+    await pg.click("#rename-form button[type=submit]");
+    assert.ok(await pg.isVisible("#rename-dialog"), "пустое название принято");
+    await pg.fill("#rename-input", "Германия");
+    await pg.click("#rename-form button[type=submit]");
+    await exitRow("Германия").waitFor();
+  });
+  await t("переключение на другой выходной сервер", async () => {
+    await exitRow("Финляндия").getByRole("button", { name: "Переключить на него" }).click();
+    await pg.click("#confirm-yes");
+    await pg.waitForFunction(() => /Через него идёт трафик/.test([...document.querySelectorAll("#exits .exit")].find(r => /Финляндия/.test(r.textContent)).textContent), null, { timeout: 15000 });
+    assert.strictEqual(String(ctl("world")), "198.18.4.2");
+    assert.match(await pg.textContent("#exit-events"), /Трафик идёт через сервер «Финляндия»/);
+    await exitRow("Германия").getByRole("button", { name: "Переключить на него" }).click();
+    await pg.click("#confirm-yes");
+    await pg.waitForFunction(() => /Через него идёт трафик/.test([...document.querySelectorAll("#exits .exit")].find(r => /Германия/.test(r.textContent)).textContent), null, { timeout: 15000 });
+    assert.strictEqual(String(ctl("world")), "198.18.3.2");
+  });
+  await t("автопереключение включается и выключается", async () => {
+    await pg.click("#auto-btn");
+    await pg.waitForFunction(() => document.getElementById("auto-tag").textContent === "Включено");
+    await pg.click("#auto-btn");
+    await pg.waitForFunction(() => document.getElementById("auto-tag").textContent === "Выключено");
+  });
+  await t("добавление сервера: ошибки видны в окне", async () => {
+    await pg.click("#xadd-open");
+    await pg.fill("#xadd-ip", "198.18.4.2");
+    await pg.fill("#xadd-pass", "x");
+    await pg.click("#xadd-form button[type=submit]");
+    await pg.waitForSelector("#xadd-error:not([hidden])");
+    assert.match(await pg.textContent("#xadd-error"), /уже в списке/);
+    await pg.fill("#xadd-ip", "198.18.9.9");
+    await pg.fill("#xadd-label", "Недоступный");
+    await pg.fill("#xadd-pass", "x");
+    await pg.click("#xadd-form button[type=submit]");
+    await pg.waitForSelector("#xadd-run:not([hidden])");
+    await pg.waitForFunction(() => document.getElementById("xadd-run-title").textContent === "Сервер не добавлен", null, { timeout: 60000 });
+    assert.match(await pg.textContent("#xadd-run-text"), /не удалось подключиться/);
+    if (SHOTS) await pg.screenshot({ path: SHOTS + "/exit-add-failed.png" });
+    await pg.click("#xadd-back");
+    assert.ok(await pg.isVisible("#xadd-form"));
+    assert.strictEqual(await pg.inputValue("#xadd-pass"), "");
+    await pg.click("#xadd-cancel");
+    await pg.waitForFunction(() => document.querySelectorAll("#exits .exit").length === 2);
+  });
+  if (SHOTS) await pg.screenshot({ path: SHOTS + "/servers-exits.png", fullPage: true });
   await t("обрыв связи виден, кнопка её возвращает", async () => {
     ctl("uplink-down");
-    await pg.waitForFunction(() => /Связи нет/.test(document.getElementById("uplink-state").textContent), null, { timeout: 15000 });
+    await pg.waitForFunction(() => /^Связи с сервером «Германия» нет/.test(document.getElementById("uplink-state").textContent), null, { timeout: 15000 });
     await pg.click("#btn-reconnect");
     await pg.click("#confirm-yes");
-    await pg.waitForFunction(() => /Связь есть/.test(document.getElementById("uplink-state").textContent), null, { timeout: 45000 });
+    await pg.waitForFunction(() => /^Связь с сервером «Германия» есть/.test(document.getElementById("uplink-state").textContent), null, { timeout: 45000 });
   });
   await t("неверный текущий пароль не меняет пароль", async () => {
     await pg.fill("#pass-old", "not-the-password");
@@ -379,7 +433,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     assert.strictEqual(await ph.getAttribute("#more-tab", "aria-current"), "page");
   });
   await t("телефон: серверы без горизонтальной прокрутки", async () => {
-    await ph.waitForFunction(() => /Сервер 2/.test(document.getElementById("host-2").textContent));
+    await ph.waitForFunction(() => document.querySelectorAll("#exits .exit").length === 2);
     await sleep(300);
     await fits(ph);
     if (SHOTS) await ph.screenshot({ path: SHOTS + "/phone-servers.png", fullPage: true });
@@ -390,7 +444,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await dk.waitForFunction(() => document.querySelectorAll(".chart svg[role=img]").length === 3).catch(() => {});
   if (SHOTS) await dk.screenshot({ path: SHOTS + "/dark-traffic.png", fullPage: true });
 
-  await t("в браузере нет ошибок и нарушений защиты страницы", async () => assert.deepStrictEqual(problems, []));
+  await t("в браузере нет ошибок и нарушений защиты страницы", async () => assert.deepStrictEqual(problems, [], problems.join(" || ")));
   await b.close();
   console.log(`браузер: пройдено ${passed}, не пройдено ${failed}`);
   process.exit(failed ? 1 : 0);

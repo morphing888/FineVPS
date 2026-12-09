@@ -172,7 +172,7 @@
 
       <div class="grid">
         <section class="card col-6"><h2>Сервер 1</h2><p class="hint">Скорость на внешнем интерфейсе</p><div class="chart" id="chart-s1"></div></section>
-        <section class="card col-6"><h2>Сервер 2</h2><p class="hint">Скорость на внешнем интерфейсе</p><div class="chart" id="chart-s2"></div></section>
+        <section class="card col-6"><h2>Сервер 2</h2><p class="hint" id="s2-hint">Скорость на внешнем интерфейсе</p><div class="chart" id="chart-s2"></div></section>
         <section class="card col-12"><h2>Куда идёт трафик устройств</h2><div class="chart" id="chart-split"></div></section>
 
         <section class="card col-7">
@@ -232,14 +232,37 @@
     <section id="page-servers" class="page" hidden>
       <h1>Серверы</h1>
       <div class="grid">
+        <section class="card col-12">
+          <div class="card-head">
+            <div>
+              <h2>Выходные серверы</h2>
+              <p class="hint">Зарубежный трафик всех устройств идёт через один сервер. Переключение занимает доли секунды, устройства переподключать не нужно.</p>
+            </div>
+            <button id="xadd-open" class="primary small" type="button">Добавить сервер</button>
+          </div>
+          <div id="exits" class="exits"></div>
+          <div class="auto-row">
+            <div>
+              <h3>Автопереключение</h3>
+              <p class="hint" id="auto-hint">Если сервер, через который идёт трафик, не отвечает около минуты, трафик перейдёт на другой. Когда основной сервер снова ответит, трафик вернётся на него.</p>
+            </div>
+            <div class="auto-side">
+              <span id="auto-tag" class="tag off">Выключено</span>
+              <button id="auto-btn" class="small" type="button">Включить</button>
+            </div>
+          </div>
+          <div id="exit-events" class="events" hidden>
+            <h3>Последние переключения</h3>
+            <ul id="exit-events-list"></ul>
+          </div>
+        </section>
         <section class="card col-6" id="host-1"></section>
-        <section class="card col-6" id="host-2"></section>
         <section class="card col-6">
           <h2>Связь между серверами</h2>
           <p id="uplink-state"></p>
           <div class="buttons">
             <button id="btn-check" type="button">Проверить каскад</button>
-            <button id="btn-reconnect" type="button">Переподключить сервер 2</button>
+            <button id="btn-reconnect" type="button">Переподключить</button>
           </div>
           <ul id="check-result" class="checks" hidden></ul>
         </section>
@@ -504,6 +527,56 @@
     <button id="sec-close" type="button">Закрыть</button>
     <button id="sec-save" class="primary" type="button">Сохранить</button>
   </div>
+</dialog>
+
+<dialog id="xadd-dialog" class="wide-dialog">
+  <form id="xadd-form">
+    <h2>Новый выходной сервер</h2>
+    <p class="setup-text">Зарубежный сервер с чистым Ubuntu или Debian и доступом root. Трафик пойдёт через него, только когда ты на него переключишься.</p>
+    <div class="setup-row">
+      <div>
+        <label for="xadd-ip">IP-адрес</label>
+        <input id="xadd-ip" inputmode="decimal" autocomplete="off" required placeholder="203.0.113.10" spellcheck="false">
+      </div>
+      <div>
+        <label for="xadd-port">Порт SSH</label>
+        <input id="xadd-port" type="number" min="1" max="65535" value="22" required>
+      </div>
+    </div>
+    <label for="xadd-pass">Пароль root</label>
+    <input id="xadd-pass" type="password" autocomplete="off" required>
+    <p class="hint">Пароль нужен один раз: панель настроит вход по ключу и не сохранит его.</p>
+    <label for="xadd-label">Название, необязательно</label>
+    <input id="xadd-label" maxlength="40" autocomplete="off" placeholder="Например, Финляндия">
+    <p id="xadd-error" class="error" role="alert" hidden></p>
+    <div class="buttons dialog-buttons">
+      <button class="primary" type="submit">Добавить</button>
+      <button id="xadd-cancel" type="button">Отмена</button>
+    </div>
+  </form>
+  <div id="xadd-run" hidden>
+    <h2 id="xadd-run-title">Подключаю сервер</h2>
+    <p class="setup-text" id="xadd-run-text">Обычно это занимает несколько минут. Окно можно закрыть: подключение продолжится.</p>
+    <ol id="xadd-steps" class="run-steps"></ol>
+    <pre id="xadd-log" class="run-log" tabindex="0" hidden></pre>
+    <div class="buttons dialog-buttons">
+      <button id="xadd-back" class="primary" type="button" hidden>Изменить данные</button>
+      <button id="xadd-close" type="button">Закрыть</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="rename-dialog">
+  <form id="rename-form">
+    <h2>Название сервера</h2>
+    <label for="rename-input">Например, страна и город</label>
+    <input id="rename-input" maxlength="40" autocomplete="off" required>
+    <p id="rename-error" class="error" role="alert" hidden></p>
+    <div class="buttons dialog-buttons">
+      <button class="primary" type="submit">Сохранить</button>
+      <button id="rename-cancel" type="button">Отмена</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="confirm-dialog">
