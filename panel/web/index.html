@@ -110,8 +110,8 @@
       <button class="tab" data-page="routes" type="button"><svg><use href="#i-route"/></svg><span>Маршруты</span></button>
       <button class="tab" data-page="telegram" type="button"><svg><use href="#i-tg"/></svg><span>Telegram</span></button>
       <button class="tab" data-page="servers" type="button"><svg><use href="#i-server"/></svg><span>Серверы</span></button>
-      <button class="tab" data-page="updates" type="button"><svg><use href="#i-update"/></svg><span>Обновления</span></button>
-      <button id="more-tab" class="tab more-tab" type="button" aria-haspopup="dialog" aria-expanded="false"><svg><use href="#i-more"/></svg><span>Ещё</span></button>
+      <button class="tab" data-page="updates" type="button"><svg><use href="#i-update"/></svg><span>Обновления</span><i class="upd-dot" hidden></i></button>
+      <button id="more-tab" class="tab more-tab" type="button" aria-haspopup="dialog" aria-expanded="false"><svg><use href="#i-more"/></svg><span>Ещё</span><i class="upd-dot" hidden></i></button>
     </nav>
     <div class="side-foot">
       <p id="side-version" class="dim"></p>
@@ -462,6 +462,22 @@
             <li>Панель перезапустится и откроется сама. Если новая версия не заработает, вернётся прежняя.</li>
           </ul>
         </section>
+        <section class="card col-12">
+          <div class="card-head">
+            <div>
+              <h2>Программы обхода YouTube</h2>
+              <p class="hint">Раз в сутки панель узнаёт на GitHub последние версии. Скачанный файл сверяется с контрольной суммой GitHub. Если программа сейчас работает для YouTube, способ проверяется до и после обновления. Стало хуже, и возвращается прежняя версия.</p>
+            </div>
+            <div class="buttons head-buttons">
+              <button id="btn-tools-check" class="small" type="button">Проверить сейчас</button>
+              <button id="btn-tools-all" class="primary small" type="button" hidden>Обновить все</button>
+            </div>
+          </div>
+          <div id="tools-list" class="exits"></div>
+          <p id="tools-msg" class="upd-msg" hidden></p>
+          <p id="tools-error" class="error" role="alert" hidden></p>
+          <pre id="tools-log" class="run-log" tabindex="0" hidden></pre>
+        </section>
         <section id="upd-run" class="card col-12" hidden>
           <h2 id="upd-run-title">Последнее обновление</h2>
           <p id="upd-run-text" class="upd-msg"></p>
@@ -475,7 +491,7 @@
     <div class="sheet-box" role="dialog" aria-modal="true" aria-label="Другие разделы">
       <button class="sheet-item" type="button" data-go="telegram"><svg><use href="#i-tg"/></svg>Telegram</button>
       <button class="sheet-item" type="button" data-go="servers"><svg><use href="#i-server"/></svg>Серверы</button>
-      <button class="sheet-item" type="button" data-go="updates"><svg><use href="#i-update"/></svg>Обновления</button>
+      <button class="sheet-item" type="button" data-go="updates"><svg><use href="#i-update"/></svg>Обновления<i class="upd-dot" hidden></i></button>
     </div>
   </div>
 </div>

@@ -95,6 +95,18 @@ function showLogin() {
 function showApp() {
   showOnly("app");
   go(location.hash.slice(1) || "traffic");
+  toolsDot();
+}
+// Точка у раздела «Обновления», если есть новые версии программ обхода. Проверка раз в 10 минут.
+let toolsDotTimer = null;
+async function toolsDot() {
+  clearTimeout(toolsDotTimer);
+  try { markToolsDot(await api("tools")); } catch (_) { /* не мешаем остальной панели */ }
+  toolsDotTimer = setTimeout(toolsDot, 600000);
+}
+function markToolsDot(tl) {
+  const any = !!(tl && tl.items.some(i => i.newer));
+  document.querySelectorAll(".upd-dot").forEach(d => { d.hidden = !any; });
 }
 async function enter() {
   const m = await api("me");
@@ -223,6 +235,11 @@ async function refresh(force = false) {
       if (page !== at) return;
       renderUpdate(s);
       if (s.state === "running") { timer = setTimeout(refresh, 2000); return; }
+      let tl = null;
+      try { tl = await api("tools"); } catch (_) { /* сведения о программах не обязательны для страницы */ }
+      if (page !== at) return;
+      if (tl) renderTools(tl);
+      if (tl && tl.job.state === "running") { timer = setTimeout(refresh, 2000); return; }
     }
     else {
       const d = await api("traffic?range=" + range);
@@ -407,6 +424,82 @@ function renderUpdate(s) {
   }
 }
 function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
+// ---------- программы обхода ----------
+let toolsData = null;
+function renderTools(tl) {
+  toolsData = tl;
+  markToolsDot(tl);
+  const running = tl.job.state === "running";
+  const rows = tl.items.map(it => {
+    const row = el("div", "exit");
+    const info = el("div"), title = el("div", "exit-title");
+    title.append(document.createTextNode(it.name));
+    if (it.inUse) title.append(el("span", "tag brand", "Работает для YouTube"));
+    if (!it.installed) title.append(el("span", "tag", "Не установлена"));
+    else if (it.newer) title.append(el("span", "tag warn", "Есть обновление"));
+    else if (it.latest) title.append(el("span", "tag on", "Последняя версия"));
+    const sub = [];
+    if (it.installed) sub.push("установлена " + it.installed);
+    if (it.latest) sub.push("последняя " + it.latest);
+    if (it.error) sub.push("не удалось проверить: " + it.error);
+    if (!it.installed) sub.push("поставится сама, когда понадобится");
+    info.append(title, el("div", "exit-sub", sub.join(" · ")));
+    const act = el("div", "actions");
+    if (it.newer && !running) act.append(btn("Обновить до " + it.latest, () => toolsUpdate(it.id, it)));
+    row.append(info, act);
+    return row;
+  });
+  $("tools-list").replaceChildren(...rows);
+  const newer = tl.items.filter(i => i.newer);
+  $("btn-tools-all").hidden = running || newer.length < 2;
+  $("btn-tools-check").disabled = running;
+  const msg = $("tools-msg");
+  msg.hidden = false;
+  if (running) {
+    msg.className = "upd-msg";
+    msg.textContent = "Идёт обновление…";
+  } else if (tl.job.state === "done" && tl.job.result === "ok") {
+    msg.className = "upd-msg ok";
+    msg.textContent = "Последнее обновление прошло успешно.";
+  } else if (tl.job.state === "done" && tl.job.result) {
+    msg.className = "upd-msg bad";
+    msg.textContent = tl.job.result;
+  } else if (tl.job.state === "failed") {
+    msg.className = "upd-msg bad";
+    msg.textContent = "Обновление прервалось. Подробности в журнале ниже.";
+  } else {
+    msg.className = "upd-msg";
+    msg.textContent = tl.checked ? "Проверено " + new Date(tl.checked * 1000).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "Ещё не проверялось";
+  }
+  const log = tl.log || [];
+  $("tools-log").hidden = !log.length || tl.job.state === "idle";
+  $("tools-log").textContent = log.join("\n");
+  $("tools-log").scrollTop = $("tools-log").scrollHeight;
+}
+async function toolsUpdate(id, it) {
+  const used = id === "all" ? toolsData.items.some(i => i.newer && i.inUse) : it.inUse;
+  const title = id === "all" ? "Обновить все программы обхода?" : "Обновить " + it.name + " до " + it.latest + "?";
+  const text = used
+    ? "Программа сейчас работает для YouTube: на несколько секунд YouTube пропадёт. Способ проверят до и после обновления. Если станет хуже, вернётся прежняя версия."
+    : "Программа сейчас не используется, YouTube ничего не заметит.";
+  if (!await confirmBox(title, text, "Обновить")) return;
+  $("tools-error").hidden = true;
+  try {
+    await api("tools/update", { method: "POST", body: { tool: id } });
+    toast("Обновление запущено");
+  } catch (e) { $("tools-error").textContent = e.message; $("tools-error").hidden = false; }
+  refresh();
+}
+$("btn-tools-all").onclick = () => toolsUpdate("all");
+$("btn-tools-check").onclick = async ev => {
+  const b = ev.currentTarget, err = $("tools-error");
+  b.disabled = true;
+  err.hidden = true;
+  try { renderTools(await api("tools/check", { method: "POST" })); toast("Проверено"); }
+  catch (e) { err.textContent = e.message; err.hidden = false; }
+  b.disabled = false;
+};
+
 $("btn-upd-check").onclick = async ev => {
   const btn = ev.currentTarget, err = $("upd-error");
   err.hidden = true;
