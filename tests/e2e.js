@@ -181,7 +181,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(600);
 
   await pg.click('.tab[data-page="youtube"]');
-  const opt = n => pg.locator(".opt", { hasText: n });
+  // По началу заголовка: «Через сервер 2» не должно находить «Главная и поиск приложения через сервер 2».
+  const opt = n => pg.locator(".opt", { has: pg.locator(".opt-title", { hasText: new RegExp("^" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }) });
   await t("YouTube: список способов", async () => {
     await pg.waitForSelector("#yt-presets .opt");
     assert.ok(await pg.locator("#yt-presets .opt").count() >= 17);
@@ -192,6 +193,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await t("YouTube: без обхода включается одной кнопкой", async () => {
     await opt("С сервера 1 без обхода").getByRole("button", { name: "Включить" }).click();
     await opt("С сервера 1 без обхода").getByText("Сейчас включено").waitFor({ timeout: 15000 });
+  });
+  await t("YouTube: главная и поиск приложения через сервер 2 по умолчанию", async () => {
+    const row = opt("Главная и поиск приложения");
+    await row.getByText("Включено", { exact: true }).waitFor({ timeout: 10000 });
+    await row.getByRole("button", { name: "Выключить" }).click();
+    await row.getByText("Выключено", { exact: true }).waitFor({ timeout: 15000 });
+    await row.getByRole("button", { name: "Включить" }).click();
+    await row.getByText("Включено", { exact: true }).waitFor({ timeout: 15000 });
   });
   await t("YouTube: «не помогло» включает следующий способ", async () => {
     await opt("С сервера 1 без обхода").getByRole("button", { name: "Не помогло, следующий" }).click();

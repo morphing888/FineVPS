@@ -7,7 +7,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SRC="$HERE/../awg-cascade.sh"
 W=$(mktemp -d)
 PASS=0 FAIL=0
-RU_SITE=77.88.8.8 WORLD_SITE=1.1.1.1 YT_SITE=142.250.1.1
+RU_SITE=77.88.8.8 WORLD_SITE=1.1.1.1 YT_SITE=142.250.1.1 YT_APP_SITE=142.250.2.2
 ENTRY_WAN=198.18.2.2 EXIT_WAN=198.18.3.2 CLIENT_WAN=198.18.1.2
 
 t() { # t "название" команда...
@@ -64,6 +64,7 @@ in_ns inet sysctl -q -w net.ipv4.ip_forward=1
 in_ns inet ip addr add $RU_SITE/32 dev lo
 in_ns inet ip addr add $WORLD_SITE/32 dev lo
 in_ns inet ip addr add $YT_SITE/32 dev lo
+in_ns inet ip addr add $YT_APP_SITE/32 dev lo
 in_ns inet ip addr add 8.8.8.8/32 dev lo
 for a in 203.0.113.10 198.51.100.7 192.0.2.50 192.0.2.60; do in_ns inet ip addr add $a/32 dev lo; done # сервисы для маршрутов
 
@@ -87,6 +88,7 @@ echo '<html>заглушка провайдера</html>' >"$W/bad.zone"
 # --- внешний сервер имён: youtube.com на YT_SITE, остальное на WORLD_SITE ---
 in_ns inet dnsmasq --no-resolv --no-hosts --bind-dynamic --listen-address=1.1.1.1 --listen-address=8.8.8.8 --listen-address=77.88.8.8 --pid-file="$W/up.pid" \
     --address=/youtube.com/$YT_SITE --address=/example.org/$WORLD_SITE --user=root \
+    --address=/youtubei.googleapis.com/$YT_APP_SITE \
     --address=/discord.com/192.0.2.50 --address=/google.com/192.0.2.60
 
 # --- SSH на сервере 2 ---
