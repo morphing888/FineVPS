@@ -210,6 +210,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await opt("Через сервер 2").getByText("Сейчас включено").waitFor({ timeout: 15000 });
   });
 
+  await t("быстрый автоподбор: способ только для браузера отмечен", async () => {
+    ctl("auto-web");
+    await pg.reload();
+    await pg.waitForFunction(() => /Только для браузера/.test(document.getElementById("yt-auto").textContent), null, { timeout: 15000 });
+    assert.match(await pg.textContent("#yt-auto"), /приложение на телефоне может не показывать главную и поиск/);
+    await pg.locator("#yt-auto").getByRole("button", { name: /Отчёт/ }).click();
+    assert.match(await pg.textContent("#yt-auto"), /только браузер, не приложения/);
+    if (SHOTS) await pg.screenshot({ path: SHOTS + "/yt-auto-web.png" });
+  });
   await t("автоподбор: предупреждение и запуск", async () => {
     await pg.locator("#yt-search").getByRole("button", { name: /подбор/ }).click();
     assert.match(await pg.textContent("#yt-search"), /без обхода/);
@@ -336,7 +345,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await pg.click("#xadd-form button[type=submit]");
     await pg.waitForSelector("#xadd-run:not([hidden])");
     await pg.waitForFunction(() => document.getElementById("xadd-run-title").textContent === "Сервер не добавлен", null, { timeout: 60000 });
-    assert.match(await pg.textContent("#xadd-run-text"), /не удалось подключиться/);
+    assert.match(await pg.textContent("#xadd-run-text"), /не отвечает на порту 22/);
     if (SHOTS) await pg.screenshot({ path: SHOTS + "/exit-add-failed.png" });
     await pg.click("#xadd-back");
     assert.ok(await pg.isVisible("#xadd-form"));

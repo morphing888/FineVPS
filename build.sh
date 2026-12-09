@@ -9,7 +9,7 @@ src, key, out = sys.argv[1:4]
 text = open(src, encoding="utf-8").read()
 k = open(key, encoding="utf-8").read().strip()
 assert text.count("@@PPA_KEY@@") == 1
-text = text.replace("@@ZVER@@", "1.0.7").replace("@@ZSHA@@", "547a5dce3f4820721a425680ea3f7f3971b7e9c772b8c795dd2d623148da0928")
+text = text.replace("@@ZVER@@", "1.0.8").replace("@@ZSHA@@", "fbd2c39941eea436dce5df4ab51fd19163f31d6b6b49131195400cc552fe77ff")
 open(out, "w", encoding="utf-8", newline="\n").write(text.replace("@@PPA_KEY@@", k))
 PY
 chmod 755 "$here/awg-cascade.sh"

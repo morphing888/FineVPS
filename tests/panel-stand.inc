@@ -46,6 +46,9 @@ case \$1 in
   world) ip netns exec client curl -s --max-time 5 "http://$WORLD_SITE:8080/" ;;
   agent-start) ip netns exec exit "$E2E_BIN" agent --listen 10.87.2.1:8711 --tunnel-if awgexit >/dev/null 2>&1 & ;;
   uplink-down) ip netns exec entry awg-quick down awguplink ;;
+  auto-web) d="$AWGC_STATE/youtube"; printf 'done\\n' >"\$d/auto.state"; printf 'found\\n' >"\$d/auto.result"
+            printf 't2\\n' >"\$d/auto.best"; printf 'Разрезание на TLS-записи\\n' >"\$d/auto.best_name"; printf '0\\n' >"\$d/auto.best_apps"
+            printf 't2|tpws|Разрезание на TLS-записи|web|120\\np1|zapret2|Разрезание пакета|fail|0\\n' >"\$d/auto.items"; printf '2|2||\\n' >"\$d/auto.progress" ;;
   panel-restart) pkill -f "$E2E_BIN serve"; sleep 1; ip netns exec entry "$E2E_BIN" serve --state "$AWGC_STATE" --port "$PANEL_PORT" --base "/$PANEL_PATH" --host "$ENTRY_WAN" --cli "$BIN" --agent "10.87.2.1:8711" >/dev/null 2>&1 & ;;
 esac
 CTL

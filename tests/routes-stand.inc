@@ -7,7 +7,7 @@ E="ip netns exec entry $BIN" # для проверок внутри bash -c
 "${ENT[@]}" youtube exit >/dev/null 2>&1 # YouTube через сервер 2: так видно, что Google его не забирает
 client_up andrey
 t "до настройки Steam через сервер 2" test "$(seen $STEAM_IP)" = "$EXIT_WAN"
-t "без маршрутов по доменам сервер имён выключен" bash -c "$E route json | grep -q '\"dns\":false'"
+t "сервер имён работает и без маршрутов по доменам" bash -c "$E route json | grep -q '\"dns\":true'"
 
 "${ENT[@]}" route set steam 1 >"$W/r1.log" 2>&1; rc=$?
 t "Steam: сервер 1 включается" test $rc -eq 0
@@ -53,6 +53,8 @@ t "российский адрес по правилу через сервер 2
 for bad in '1.2.3.0/4' 'bad_domain' '300.1.1.1' '-rf'; do
     t "отклонено: $bad" bash -c "! $E route add '$bad' 1 >/dev/null 2>&1"
 done
+t "точка вместо косой черты: понятная ошибка" bash -c "$E route add 142.250.0.0.15 1 2>&1 | grep -q 'нужна косая черта: 142.250.0.0/15'"
+t "слишком широкая подсеть: понятная ошибка" bash -c "$E route add 1.2.3.0/4 1 2>&1 | grep -q 'слишком широкая'"
 t "неизвестный сервис отклонён" bash -c "! $E route set nosuch 1 >/dev/null 2>&1"
 "${ENT[@]}" route check example.org >"$W/rc.json" 2>&1
 t "проверка: сайт по своему правилу" python3 -I -c "import json,sys; d=json.load(open('$W/rc.json')); r=d['results'][0]; sys.exit(0 if r['ip']=='$WORLD_SITE' and r['target']=='1' and r['reason']=='своё правило' else 1)"
@@ -74,5 +76,5 @@ for r in $STEAM_IP 77.88.8.8; do "${ENT[@]}" route del $r >/dev/null 2>&1; done
 for s in steam telegram discord google; do "${ENT[@]}" route set $s auto >/dev/null 2>&1; done
 t "всё как обычно: Steam через сервер 2" test "$(seen $STEAM_IP)" = "$EXIT_WAN"
 t "всё как обычно: российские сайты напрямую" test "$(seen $RU_SITE)" = "$ENTRY_WAN"
-t "без правил сервер имён снова выключен" bash -c "$E route json | grep -q '\"dns\":false'"
+t "без правил сервер имён по-прежнему работает" bash -c "$E route json | grep -q '\"dns\":true'"
 client_down

@@ -184,6 +184,19 @@ t "проверка check проходит"         in_ns entry "$BIN" check
 big() { in_ns client curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://$WORLD_SITE:8080/x$(head -c 3000 /dev/zero | tr '\0' a)"; }
 t "большой запрос проходит (MTU)"   test "$(big)" = 200
 
+echo "--- сервер имён и зашифрованный DNS ---"
+in_ns inet python3 -I -m http.server 443 --bind 1.1.1.1 --directory "$W" >/dev/null 2>&1 &
+in_ns inet python3 -I -m http.server 8443 --bind 1.1.1.1 --directory "$W" >/dev/null 2>&1 &
+sleep 1
+tcp_ok() { in_ns client timeout 4 bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
+t "новый пользователь получает DNS сервера 1" grep -q '^DNS = 10.87.1.1, 1.1.1.1$' "$AWGC_STATE/users/andrey.conf"
+t "сервер имён работает и при YouTube через сервер 2" bash -c "ip netns exec client dig +time=2 +tries=1 @10.87.1.1 example.org | grep -qE 'status: (NOERROR|NXDOMAIN)'"
+t "iPhone не узнаёт о зашифрованном DNS (DDR)" bash -c "ip netns exec client dig +time=2 +tries=1 @1.1.1.1 _dns.resolver.arpa TYPE64 | grep -q 'status: NXDOMAIN'"
+t "Firefox не включает свой DNS" bash -c "ip netns exec client dig +time=2 +tries=1 @10.87.1.1 use-application-dns.net | grep -q 'status: NXDOMAIN'"
+t "зашифрованный DNS к 1.1.1.1 по 443 закрыт" bash -c "! ip netns exec client timeout 4 bash -c '</dev/tcp/1.1.1.1/443'"
+t "другие порты 1.1.1.1 открыты"                tcp_ok 1.1.1.1 8443
+pkill -f 'http.server 443 --bind 1.1.1.1'; pkill -f 'http.server 8443 --bind 1.1.1.1'
+
 if [[ -n ${E2E:-} ]]; then . "$HERE/panel-stand.inc"; exit $?; fi
 
 echo "--- отказ связи с сервером 2 ---"

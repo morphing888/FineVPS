@@ -55,8 +55,20 @@ cp "$W/strategy.keep" "$AWGC_STATE/youtube/found.strategy"
 AWGC_AUTO_MOCK="p2,p5" "${ENT[@]}" youtube-auto >/dev/null 2>&1; rc=$?
 t "быстрый автоподбор запускается в фоне" bash -c "test $rc -eq 0 && '$BIN' youtube json | grep -q '\"auto\":.*\"state\":\"running\"'"
 t "второй быстрый автоподбор не запускается" bash -c "! ip netns exec entry '$BIN' youtube-auto >/dev/null 2>&1"
-for i in $(seq 30); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
+for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
 t "быстрый автоподбор завершился и подобрал способ" bash -c "'$BIN' youtube json | grep -q '\"auto\":.*\"state\":\"done\",\"result\":\"found\",\"best\":\"p2\"'"
+t "подобранный способ подходит приложениям" bash -c "'$BIN' youtube json | grep -q '\"bestApps\":true'"
+# Способы, которые открывают браузерные адреса, но не адрес приложений: выбирается подходящий всем.
+AWGC_AUTO_MOCK="p5" AWGC_AUTO_MOCK_WEB="t2,p1" "${ENT[@]}" youtube-auto >/dev/null 2>&1
+for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
+t "подходящий приложениям важнее быстрого только для браузера" bash -c "'$BIN' youtube json | grep -q '\"best\":\"p5\",\"bestName\":\"[^\"]*\",\"bestApps\":true'"
+t "отчёт отмечает способы только для браузера" bash -c "'$BIN' youtube json | grep -q '\"id\":\"t2\",[^}]*\"status\":\"web\"'"
+AWGC_AUTO_MOCK="" AWGC_AUTO_MOCK_WEB="t2,p1" "${ENT[@]}" youtube-auto >/dev/null 2>&1
+for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
+t "без способа для приложений выбран лучший для браузера с пометкой" bash -c "'$BIN' youtube json | grep -q '\"result\":\"found\",\"best\":\"t2\",\"bestName\":\"[^\"]*\",\"bestApps\":false'"
+# Вернуть состояние, с которого начинаются следующие проверки.
+AWGC_AUTO_MOCK="p2,p5" "${ENT[@]}" youtube-auto >/dev/null 2>&1
+for i in $(seq 400); do "$BIN" youtube json | grep -q '"auto":.*"state":"running"' || break; sleep 0.5; done
 mkdir -p "$ZAPRET_DIR_T"
 t "список способов: не меньше восьми" test "$("${ENT[@]}" youtube list | wc -l)" -ge 8
 t "неизвестный способ отклонён" bash -c "! '$BIN' youtube preset p99 >/dev/null 2>&1"
@@ -128,6 +140,6 @@ t "после смены способа WARP выключен" bash -c "! ip net
 t "после возврата YouTube снова через сервер 2" test "$(seen $YT_SITE)" = "$EXIT_WAN"
 t "имена снова идут как раньше" test "$(name example.org)" = "$WORLD_SITE"
 t "правил перехвата нет" bash -c "! ip netns exec entry nft list table inet awgc_yt >/dev/null 2>&1"
-t "лишних правил маршрутизации нет" bash -c "! ip netns exec entry ip rule | grep -q 'dport'"
+t "лишних правил маршрутизации нет: только для сервера имён" bash -c "! ip netns exec entry ip rule | grep dport | grep -qv 'dport 53'"
 "${ENT[@]}" youtube direct >/dev/null 2>&1
 client_down

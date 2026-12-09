@@ -1597,7 +1597,7 @@ function renderAuto(a, y) {
   const row = el("div", "opt" + (a.state === "running" ? " active" : ""));
   const info = el("div"), title = el("div", "opt-title");
   title.append(document.createTextNode("Автоподбор стратегии (быстрый)"));
-  let desc = "За 1–2 минуты проверяет все готовые стратегии (tpws, zapret2 nfqws2, ByeDPI) на соединениях к YouTube и Google Video и сразу включает лучшую по отклику.";
+  let desc = "За 1–2 минуты проверяет все готовые стратегии (tpws, zapret2 nfqws2, ByeDPI) на соединениях к YouTube, Google Video и служебному адресу приложений YouTube. Включает лучшую: сначала ту, что подходит и браузеру, и приложениям на телефонах.";
   if (a.state === "running") {
     const pct = a.total > 0 ? Math.round((a.current / a.total) * 100) : 0;
     title.append(el("span", "tag brand", `Проверка ${a.current || 1} из ${a.total || 16}`));
@@ -1607,12 +1607,16 @@ function renderAuto(a, y) {
     bar.append(fill);
     info.append(title, el("div", "opt-desc", desc), bar);
   } else {
+    const appsNote = " Но служебный адрес приложений YouTube с сервера 1 не открылся ни с одной стратегией: в браузере YouTube будет работать, а приложение на телефоне может не показывать главную и поиск. Для телефонов надёжнее режим «Через сервер 2».";
     if (a.state === "done" && a.result === "found") {
       title.append(el("span", "tag on", "Подобрана: " + (a.bestName || a.best)));
-      desc = `Лучшая стратегия «${a.bestName || a.best}» автоматически включена и отмечена «Помогло». Если длинное видео всё же буферизуется, выбери другую из прошедших проверку ниже.`;
+      if (a.bestApps === false) title.append(el("span", "tag warn", "Только для браузера"));
+      desc = `Лучшая стратегия «${a.bestName || a.best}» автоматически включена и отмечена «Помогло».` +
+        (a.bestApps === false ? appsNote : " Она подходит и браузеру, и приложениям. Если длинное видео всё же буферизуется, выбери другую из прошедших проверку ниже.");
     } else if (a.state === "done" && a.result === "nobypass") {
       title.append(el("span", "tag on", "Обход не нужен"));
-      desc = "Сервер 1 открывает YouTube и Google Video напрямую без замедления. Включён режим «С сервера 1 без обхода».";
+      if (a.bestApps === false) title.append(el("span", "tag warn", "Только для браузера"));
+      desc = "Сервер 1 открывает YouTube и Google Video напрямую без замедления. Включён режим «С сервера 1 без обхода»." + (a.bestApps === false ? appsNote : "");
     } else if (a.state === "done") {
       title.append(el("span", "tag warn", "Стратегия не найдена"));
       desc = "Ни один из быстрых способов не дал стабильного ответа от серверов YouTube. Рекомендуется режим «Через сервер 2» или глубокий подбор blockcheck2.";
@@ -1639,7 +1643,7 @@ function renderAuto(a, y) {
     side.append(stopBtn);
   } else {
     if (Array.isArray(a.items) && a.items.length > 0) {
-      const toggle = el("button", "small ghost", autoShowDetails ? "Скрыть отчёт" : `Отчёт (${a.items.filter(x => x.status === "ok").length}/${a.items.length})`);
+      const toggle = el("button", "small ghost", autoShowDetails ? "Скрыть отчёт" : `Отчёт (${a.items.filter(x => x.status === "ok" || x.status === "web").length}/${a.items.length})`);
       toggle.type = "button";
       toggle.onclick = () => { autoShowDetails = !autoShowDetails; renderAuto(a, y); };
       side.append(toggle);
@@ -1657,13 +1661,16 @@ function renderAuto(a, y) {
     a.items.forEach(it => {
       const item = el("div", "auto-item");
       const left = el("div", "auto-item-left");
-      const badge = el("span", "tag " + (it.status === "ok" ? "on" : "off"), it.status === "ok" ? `${it.ms} мс` : "Сбой");
+      const works = it.status === "ok" || it.status === "web";
+      const badge = el("span", "tag " + (it.status === "ok" ? "on" : it.status === "web" ? "warn" : "off"), works ? `${it.ms} мс` : "Сбой");
       left.append(badge, el("strong", "", it.name), el("span", "dim", it.group));
+      if (it.status === "web") left.append(el("span", "dim", "только браузер, не приложения"));
+      else if (it.status === "ok") left.append(el("span", "dim", "браузер и приложения"));
       const right = el("div", "auto-item-right");
       const isActive = (it.id === "direct" && y.mode === "direct") || (it.id !== "direct" && y.mode === "bypass" && y.preset === it.id);
       if (isActive) {
         right.append(el("span", "tag brand", "Активно"));
-      } else if (a.state !== "running" && it.status === "ok") {
+      } else if (a.state !== "running" && works) {
         right.append(ytBtn("Включить", () => it.id === "direct" ? setMode("direct") : setPreset(it.id)));
       }
       item.append(left, right);

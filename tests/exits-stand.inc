@@ -29,6 +29,9 @@ t "неверный адрес отклонён" bash -c "! ip netns exec entry 
 # Неудачное добавление: на адресе нет SSH. Следов на сервере 1 не остаётся.
 "${ENT[@]}" exit add 198.18.9.9 >"$W/addbad.log" 2>&1; rc=$?
 t "недоступный сервер не добавлен" test $rc -ne 0
+t "причина: сервер не отвечает" grep -q 'не отвечает на порту 22 с сервера 1' "$W/addbad.log"
+"${ENT[@]}" exit add $RU_SITE >"$W/addref.log" 2>&1
+t "причина: порт SSH закрыт" grep -q "на сервере $RU_SITE порт 22 закрыт" "$W/addref.log"
 t "после неудачи в списке по-прежнему двое" test "$(ls "$AWGC_STATE"/exits/*.env | wc -l)" -eq 2
 t "после неудачи ключей третьего нет" test ! -e "$AWGC_STATE/keys/exit3"
 
