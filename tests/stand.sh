@@ -240,7 +240,9 @@ t "отключённый пользователь не работает" test -
 t "отключённый виден в списке" bash -c "'$BIN' list | grep -q 'отключён'"
 "${ENT[@]}" add petya >/dev/null 2>&1
 t "адрес отключённого не занимается" grep -q 'Address = 10.87.1.4/32' "$AWGC_STATE/users/petya.conf"
+t "дата создания записана" bash -c "c=\$(cat '$AWGC_STATE/users/petya.created'); test \$(( \$(date +%s) - c )) -lt 60"
 "${ENT[@]}" del petya >/dev/null 2>&1
+t "дата создания удалена вместе с пользователем" test ! -e "$AWGC_STATE/users/petya.created"
 "${ENT[@]}" enable vasya >/dev/null 2>&1
 client_down; client_up vasya
 t "включённый пользователь снова работает" test "$(seen $WORLD_SITE)" = "$EXIT_WAN"
