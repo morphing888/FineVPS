@@ -108,6 +108,27 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     assert.strictEqual(await pg.inputValue("#add-name"), "vasya");
     await pg.fill("#add-name", "");
   });
+  await t("сортировка пользователей: по имени, по дате, запоминается", async () => {
+    const names = () => pg.locator("#users-list .user-name").allTextContents();
+    const sortBtn = n => pg.locator("#users-sort").getByRole("button", { name: new RegExp("^" + n) });
+    await pg.waitForFunction(() => document.querySelectorAll("#users-list .user").length === 2);
+    assert.deepStrictEqual(await names(), ["andrey", "vasya"]);
+    assert.strictEqual(await sortBtn("По имени").getAttribute("aria-pressed"), "true");
+    await sortBtn("По дате создания").click();
+    assert.deepStrictEqual(await names(), ["vasya", "andrey"]); // новые сверху
+    assert.match(await sortBtn("По дате создания").textContent(), /↓$/);
+    await sortBtn("По дате создания").click();
+    assert.deepStrictEqual(await names(), ["andrey", "vasya"]);
+    await pg.reload();
+    await pg.waitForSelector(".user");
+    assert.strictEqual(await sortBtn("По дате создания").getAttribute("aria-pressed"), "true");
+    assert.match(await sortBtn("По дате создания").textContent(), /↑$/);
+    await sortBtn("За месяц").click();
+    await sortBtn("По скорости").click();
+    assert.strictEqual((await names()).length, 2);
+    await sortBtn("По имени").click();
+    assert.deepStrictEqual(await names(), ["andrey", "vasya"]);
+  });
   const row = n => pg.locator(".user", { hasText: n });
   await t("отключение можно отменить", async () => {
     await row("vasya").getByRole("button", { name: "Отключить" }).click();

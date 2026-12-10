@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.4"
+VERSION="0.9.5"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -1051,6 +1051,7 @@ Endpoint = $ENTRY_IP:$ENTRY_PORT
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 25
 EOF
+    date +%s >"$USERS/$name.created" # для сортировки в панели
     rebuild_clients_conf
     if ip link show "$IF_CLIENTS" >/dev/null 2>&1; then
         tmp=$(mktemp "$STATE/.psk.XXXXXX")
@@ -1098,7 +1099,7 @@ cmd_del() {
     valid_name "$1"
     [[ -f $USERS/$1.conf ]] || die "пользователя $1 нет"
     if [[ -f $USERS/$1.peer ]]; then peer_remove "$USERS/$1.peer"; fi
-    rm -f "$USERS/$1.peer" "$USERS/$1.off" "$USERS/$1.conf" "$USERS/$1.tg.json"
+    rm -f "$USERS/$1.peer" "$USERS/$1.off" "$USERS/$1.conf" "$USERS/$1.tg.json" "$USERS/$1.created"
     rebuild_clients_conf
     ok "пользователь $1 удалён"
 }

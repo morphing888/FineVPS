@@ -636,13 +636,79 @@ async function toggleUserTG(u, proto, btnEl) {
   }
 }
 
+// ---------- сортировка пользователей ----------
+// Направление по умолчанию: имя по алфавиту, остальное сначала большие и новые.
+const USER_SORTS = { name: "asc", created: "desc", speed: "desc", month: "desc" };
+let userSort = loadUserSort(), usersHover = false, usersOrder = [], lastUsers = null;
+function loadUserSort() {
+  try {
+    const v = JSON.parse(localStorage.getItem("usersSort") || "null");
+    if (v && USER_SORTS[v.key] && (v.dir === "asc" || v.dir === "desc")) return v;
+  } catch (e) { /* хранилище браузера недоступно */ }
+  return { key: "name", dir: "asc" };
+}
+function saveUserSort() {
+  try { localStorage.setItem("usersSort", JSON.stringify(userSort)); } catch (e) { /* не страшно */ }
+}
+const byName = (a, b) => a.name.localeCompare(b.name, "ru", { sensitivity: "base", numeric: true });
+function userSortValue(u, key) {
+  if (key === "created") return u.created || 0;
+  if (key === "speed") return u.online ? (u.downBps || 0) + (u.upBps || 0) : -1;
+  return (u.monthDown || 0) + (u.monthUp || 0);
+}
+function sortUsers(list, key, dir) {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...list].sort((a, b) => {
+    if (key === "name") return sign * byName(a, b);
+    if (key === "created" && !a.created !== !b.created) return a.created ? -1 : 1; // без даты всегда в конце
+    const d = userSortValue(a, key) - userSortValue(b, key);
+    return d ? sign * d : byName(a, b);
+  });
+}
+// orderUsers: пока курсор над списком, порядок не меняется (новые в конце), чтобы строки не прыгали.
+function orderUsers(list) {
+  if (usersHover && usersOrder.length) {
+    const pos = new Map(usersOrder.map((n, i) => [n, i]));
+    const known = list.filter(u => pos.has(u.name)).sort((a, b) => pos.get(a.name) - pos.get(b.name));
+    return known.concat(sortUsers(list.filter(u => !pos.has(u.name)), userSort.key, userSort.dir));
+  }
+  return sortUsers(list, userSort.key, userSort.dir);
+}
+function renderUserSort() {
+  document.querySelectorAll("#users-sort [data-sort]").forEach(b => {
+    const on = b.dataset.sort === userSort.key;
+    b.setAttribute("aria-pressed", on);
+    b.textContent = b.textContent.replace(/ [↑↓]$/, "") + (on ? (userSort.dir === "asc" ? " ↑" : " ↓") : "");
+  });
+}
+document.querySelectorAll("#users-sort [data-sort]").forEach(b => {
+  b.onclick = () => {
+    const key = b.dataset.sort;
+    if (key === userSort.key) userSort.dir = userSort.dir === "asc" ? "desc" : "asc";
+    else userSort = { key, dir: USER_SORTS[key] };
+    saveUserSort();
+    renderUserSort();
+    usersOrder = [];
+    if (lastUsers) renderUsers(lastUsers, true);
+  };
+});
+$("users-list").addEventListener("mouseenter", () => { usersHover = true; });
+$("users-list").addEventListener("mouseleave", () => {
+  usersHover = false;
+  if (lastUsers && !document.querySelector("#users-list button:focus")) renderUsers(lastUsers, true);
+});
+renderUserSort();
+
 function renderUsers(list, force = false) {
   const box = $("users-list");
+  lastUsers = list;
   if (!force && document.querySelector("#users-list button:focus")) return; // не сбивать фокус при фоновом обновлении
   if (!list.length) {
     box.replaceChildren(el("p", "empty", "Пользователей пока нет. Впиши имя и нажми «Создать»."));
     return;
   }
+  list = orderUsers(list);
+  usersOrder = list.map(u => u.name);
   const root = el("div", "users");
   for (const u of list) {
     const row = el("div", "user");

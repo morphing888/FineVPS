@@ -590,6 +590,7 @@ func addArr(a *[nMetrics]uint64, b [nMetrics]uint64) {
 type UserInfo struct {
 	Name          string  `json:"name"`
 	IP            string  `json:"ip"`
+	Created       int64   `json:"created"` // 0: дата неизвестна (пользователь до 0.9.5)
 	Enabled       bool    `json:"enabled"`
 	Online        bool    `json:"online"`
 	LastHandshake int64   `json:"lastHandshake"`
@@ -688,6 +689,7 @@ func listUsers(state string) []UserInfo {
 		}
 		out = append(out, UserInfo{
 			Name:      name,
+			Created:   readCreated(filepath.Join(dir, name+".created")),
 			IP:        strings.TrimSuffix(peerField(filepath.Join(dir, e.Name()), "AllowedIPs"), "/32"),
 			Enabled:   ext == ".peer",
 			TGMTProto: tgMTProto,
@@ -697,6 +699,20 @@ func listUsers(state string) []UserInfo {
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
 	return out
+}
+
+// readCreated: время создания пользователя из файла NAME.created (секунды с 1970 года).
+// У пользователей до 0.9.5 его нет: 0, панель ставит их в конец сортировки по дате.
+func readCreated(path string) int64 {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
 }
 
 func userPubs(state string) map[string]string {

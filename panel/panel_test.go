@@ -183,9 +183,14 @@ func TestListUsers(t *testing.T) {
 	u := filepath.Join(c.cfg.State, "users")
 	os.WriteFile(filepath.Join(u, "b.peer"), []byte("[Peer]\n# b\nPublicKey = K=\nAllowedIPs = 10.87.1.2/32\n"), 0o600)
 	os.WriteFile(filepath.Join(u, "a.off"), []byte("[Peer]\nPublicKey = L=\nAllowedIPs = 10.87.1.3/32\n"), 0o600)
+	os.WriteFile(filepath.Join(u, "b.created"), []byte("1765400000\n"), 0o600)
+	os.WriteFile(filepath.Join(u, "a.created"), []byte("мусор"), 0o600)
 	l := listUsers(c.cfg.State)
 	if len(l) != 2 || l[0].Name != "a" || l[0].Enabled || !l[1].Enabled || l[1].IP != "10.87.1.2" {
 		t.Fatalf("%+v", l)
+	}
+	if l[0].Created != 0 || l[1].Created != 1765400000 {
+		t.Fatalf("дата создания: %+v", l)
 	}
 	if userPubs(c.cfg.State)["K="] != "b" {
 		t.Fatal("ключ с = в конце")
