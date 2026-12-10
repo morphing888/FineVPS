@@ -1412,14 +1412,25 @@ function hostCard(id, title, h, wanRx, wanTx, emptyText, state) {
   const row = el("div", "host-rows");
   const pair = (k, v) => { const s1 = el("span", "", k + " "); s1.append(el("b", "", v)); return s1; };
   row.append(pair("Принимает", bits(wanRx)), pair("Отдаёт", bits(wanTx)));
-  const cpu = h.load1 / Math.max(1, h.cpus);
-  kids.push(row, meter("Процессор", num(Math.min(100, cpu * 100), 0) + " %", cpu));
+  const c = cpuInfo(h);
+  kids.push(row, meter("Процессор", c.text, c.frac));
   kids.push(meter("Память", bytes(h.memTotal - h.memAvail) + " из " + bytes(h.memTotal), (h.memTotal - h.memAvail) / Math.max(1, h.memTotal)));
   kids.push(meter("Диск занят", bytes(h.diskTotal - h.diskFree) + " из " + bytes(h.diskTotal), (h.diskTotal - h.diskFree) / Math.max(1, h.diskTotal)));
   const up = el("div", "host-rows");
   up.append(pair("Без перезагрузки", uptime(h.uptime)));
   kids.push(up);
   box.replaceChildren(...kids);
+}
+// cpuInfo: настоящая загрузка процессора и средняя за 5 минут. Старый агент на сервере 2
+// присылает только среднюю нагрузку (load average): тогда показываем её с пометкой.
+function cpuInfo(h) {
+  const pct = v => num(Math.min(100, Math.max(0, v * 100)), 0) + " %";
+  if (typeof h.cpu !== "number") {
+    const l = h.load1 / Math.max(1, h.cpus);
+    return { text: pct(l) + " (по средней нагрузке)", frac: Math.min(1, l) };
+  }
+  if (h.cpu < 0) return { text: "измеряется…", frac: 0 };
+  return { text: pct(h.cpu) + ", за 5 мин " + pct(h.cpuAvg), frac: Math.min(1, h.cpu) };
 }
 function short(t, n) { return t.length > n ? t.slice(0, n - 1) + "…" : t; }
 function renderServers(d, x) {
@@ -1455,9 +1466,9 @@ function exitRow(e, total) {
   const stats = el("div", "exit-stats");
   const pair = (k, v) => { const p = el("span", "", k + " "); p.append(el("b", "", v)); return p; };
   if (e.host) {
-    const h = e.host, cpu = h.load1 / Math.max(1, h.cpus);
+    const h = e.host;
     stats.append(pair("Принимает", bits(e.rxBps)), pair("Отдаёт", bits(e.txBps)),
-      pair("Процессор", num(Math.min(100, cpu * 100), 0) + " %"),
+      pair("Процессор", cpuInfo(h).text),
       pair("Память", num((h.memTotal - h.memAvail) / Math.max(1, h.memTotal) * 100, 0) + " %"),
       pair("Без перезагрузки", uptime(h.uptime)));
   } else {

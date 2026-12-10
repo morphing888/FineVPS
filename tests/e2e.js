@@ -298,6 +298,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await t("видны сервер 1 и оба выходных сервера", async () => {
     await pg.waitForFunction(() => document.querySelectorAll("#exits .exit").length === 2 && /Память/.test(document.getElementById("exits").textContent));
     assert.match(await pg.textContent("#host-1"), /Память/);
+    // Настоящая загрузка процессора, а не средняя нагрузка; на обоих выходных серверах новый агент.
+    assert.match(await pg.textContent("#host-1"), /Процессор\s*\d+ %, за 5 мин \d+ %/);
+    assert.doesNotMatch(await pg.textContent("#exits"), /по средней нагрузке/);
+    assert.match(await pg.textContent("#exits"), /Процессор \d+ %, за 5 мин \d+ %/);
     assert.match(await exitRow("198.18.3.2").textContent(), /Через него идёт трафик/);
     assert.match(await exitRow("Финляндия").textContent(), /На связи/);
     assert.ok(await exitRow("Финляндия").getByRole("button", { name: "Переключить на него" }).isVisible());
