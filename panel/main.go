@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "0.9.3"
+const version = "0.9.4"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -86,6 +86,7 @@ func cmdAgent(args []string) {
 	listen := fs.String("listen", "10.87.2.1:8711", "адрес внутри туннеля")
 	tunnel := fs.String("tunnel-if", "awgexit", "интерфейс туннеля")
 	_ = fs.Parse(args)
+	cpuStart()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +111,7 @@ func cmdServe(args []string) {
 	fs.StringVar(&cfg.UplinkIf, "uplink-if", "awguplink", "туннель к серверу 2")
 	fs.StringVar(&cfg.AWG, "awg", "awg", "программа awg")
 	_ = fs.Parse(args)
+	cpuStart()
 	if cfg.Port == 0 || len(cfg.Base) < 2 || cfg.Base[0] != '/' {
 		log.Fatal("нужны --port и --base")
 	}
