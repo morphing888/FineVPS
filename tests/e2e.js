@@ -256,7 +256,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await pg.locator("#yt-search").getByRole("button", { name: /подбор/ }).click();
     await pg.locator("#yt-search").getByRole("button", { name: "Да, запустить" }).click();
     await pg.waitForFunction(() => /Найден способ/.test(document.getElementById("yt-search").textContent), null, { timeout: 30000 });
-    await pg.locator("#yt-presets .opt", { hasText: "Подобранный на этом сервере" }).waitFor();
+    await pg.locator("#yt-presets .opt", { hasText: "Вариант 1: multisplit" }).waitFor(); // найденный глубоким подбором
   });
   await pg.click('.tab[data-page="routes"]');
   const svc = n => pg.locator(".route-row", { hasText: n });

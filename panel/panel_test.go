@@ -116,7 +116,7 @@ func TestDailyHasThirtyDays(t *testing.T) {
 func TestPresetAndMarkValidation(t *testing.T) {
 	_, h := testApp(t)
 	ck := login(t, h)
-	for _, id := range []string{"", "p", "../x", "p1;id", "p123", "t1 x", "warp2", "b"} {
+	for _, id := range []string{"", "p", "../x", "p1;id", "p123", "t1 x", "warp2", "b", "x", "f", "f123", "x1;id", "f1 x"} {
 		b, _ := json.Marshal(map[string]string{"id": id})
 		if c := do(h, "POST", "/secret/api/youtube/preset", string(b), xhr, ck).Code; c != 400 {
 			t.Fatalf("%q: %d", id, c)

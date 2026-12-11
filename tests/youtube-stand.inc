@@ -49,6 +49,14 @@ LOG
 "${ENT[@]}" youtube-test --parse "$W/bc.log"
 t "из журнала выбран обход для TLS 1.3" grep -q 'multidisorder:pos=midsld' "$AWGC_STATE/youtube/found.strategy"
 t "записано покрытие" test "$(cat "$AWGC_STATE/youtube/coverage")" = 2/3
+t "сохранены все рабочие варианты, по убыванию доли" bash -c "test \$(wc -l <'$AWGC_STATE/youtube/found.list') -eq 2 && head -n 1 '$AWGC_STATE/youtube/found.list' | grep -q '^3/3|multisplit|--payload=tls_client_hello --lua-desync=multisplit:pos=1\$' && tail -n 1 '$AWGC_STATE/youtube/found.list' | grep -q '^2/3|fake + multidisorder|'"
+t "варианты есть в панели" bash -c "'$BIN' youtube json | python3 -I -c \"
+import json,sys
+d=json.load(sys.stdin)
+f=[p for p in d['presets'] if p['id'] in ('f1','f2')]
+assert [p['name'] for p in f]==['Вариант 1: multisplit','Вариант 2: fake + multidisorder'], f
+assert all(p['group']=='Найдено глубоким подбором' for p in f) and 'из 3' in f[1]['desc'], f
+assert 'found' not in [p['id'] for p in d['presets']], d\""
 printf '* SUMMARY\nwww.youtube.com curl_test_https_tls12 ipv4 : working without bypass\n' >"$W/bc2.log"
 cp "$AWGC_STATE/youtube/found.strategy" "$W/strategy.keep"
 "${ENT[@]}" youtube-test --parse "$W/bc2.log"
@@ -107,6 +115,15 @@ t "отметка снимается" bash -c "'$BIN' youtube json | grep -q '\"
 t "режим обхода включается" test "$("${ENT[@]}" youtube status | grep -c обход)" -ge 1
 t "правила перехвата применились" bash -c "ip netns exec entry nft list table inet awgc_yt | grep -q 'ct original packets 1-15'"
 t "настройка программы обхода записана" bash -c "grep -q -- '--hostlist=$ZAPRET_DIR_T/awgc/hosts.txt' '$ZAPRET_DIR_T/awgc/nfqws2.conf'"
+"${ENT[@]}" youtube preset f1 >/dev/null 2>&1
+t "вариант глубокого подбора включается" grep -q 'multisplit:pos=2' "$ZAPRET_DIR_T/awgc/nfqws2.conf"
+t "несуществующий вариант отклонён" bash -c "! ip netns exec entry '$BIN' youtube preset f9 >/dev/null 2>&1"
+t "способы для телевизоров в списке" bash -c "'$BIN' youtube list | grep -q '^x1 '"
+"${ENT[@]}" youtube preset x1 >/dev/null 2>&1
+t "узкое окно: в настройке" grep -q "'--lua-desync=wsize:wsize=1:scale=6'" "$ZAPRET_DIR_T/awgc/nfqws2.conf"
+t "узкое окно: без списка адресов и метки" bash -c "! grep -q -- '--hostlist\|--filter-l7\|@all' '$ZAPRET_DIR_T/awgc/nfqws2.conf'"
+"${ENT[@]}" youtube preset x3 >/dev/null 2>&1
+t "остальные способы для телевизоров со списком адресов" bash -c "grep -q -- '--hostlist=' '$ZAPRET_DIR_T/awgc/nfqws2.conf' && grep -q 'sni=fonts.google.com' '$ZAPRET_DIR_T/awgc/nfqws2.conf'"
 printf '%s\n' "--payload=tls_client_hello --out-range=<d10 --lua-desync=fake:x=(a|b)" >"$AWGC_STATE/youtube/found.strategy"
 "${ENT[@]}" youtube preset found >/dev/null 2>&1
 t "особые знаки стратегии закрыты кавычками" python3 -I -c "
