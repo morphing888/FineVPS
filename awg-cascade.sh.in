@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.5"
+VERSION="0.9.6"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -36,6 +36,9 @@ CLIENT_GW="10.87.1.1"
 # Туннель и сеть выбранного выходного сервера, их задаёт exit_vars.
 # Сервер номер 1 сохраняет имена прежних версий: awguplink и 10.87.2.0/24.
 IF_UPLINK="awguplink"
+# systemd-networkd при перезапуске (например, при ночном обновлении systemd) удаляет «чужие»
+# правила маршрутизации, и зарубежный трафик уходил мимо туннеля. Этот файл ему это запрещает.
+NETWORKD_DROPIN="${AWGC_NETWORKD_DROPIN:-/etc/systemd/networkd.conf.d/50-awg-cascade.conf}"
 LINK_NET="10.87.2.0/24"
 LINK_EXIT="10.87.2.1"
 LINK_ENTRY="10.87.2.2"
@@ -575,7 +578,19 @@ tunnel_remove() {
     fi
 }
 
+write_networkd() {
+    mkdir -p "$(dirname "$NETWORKD_DROPIN")"
+    cat >"$NETWORKD_DROPIN" <<'EOF'
+# awg-cascade: не удалять правила и маршруты каскада при перезапуске systemd-networkd.
+[Network]
+ManageForeignRoutingPolicyRules=no
+ManageForeignRoutes=no
+EOF
+    chmod 644 "$NETWORKD_DROPIN"
+}
+
 write_units() {
+    write_networkd
     [[ $NO_SYSTEMD == 1 ]] && return 0
     local ups="" i
     for i in $(exit_ifaces); do ups+=" awg-quick@$i.service"; done
@@ -604,10 +619,10 @@ Unit=awg-cascade.service
 [Install]
 WantedBy=timers.target
 EOF
-    # Проверка выходных серверов для автопереключения: без включённого автопереключения ничего не делает.
+    # Проверка выходных серверов для автопереключения и возврат стёртых правил маршрутизации.
     cat >"$UNIT_DIR/awg-cascade-watch.service" <<EOF
 [Unit]
-Description=AWG cascade exit server failover check
+Description=AWG cascade exit server failover and routing check
 
 [Service]
 Type=oneshot
@@ -2974,8 +2989,28 @@ exit_auto() {
     fi
 }
 
+routing_ok() {
+    has_rule && has_chains || return 1
+    ip -4 route show table "$ROUTE_TABLE" 2>/dev/null | grep -q '^unreachable default' || return 1
+    if ip link show "$IF_UPLINK" >/dev/null 2>&1; then mark_uses_uplink || return 1; fi
+}
+
+# routing_heal: правила каскада может стереть другая программа (systemd-networkd, перезапуск
+# фаервола). Без правила зарубежный трафик идёт мимо туннеля, поэтому возвращаем всё сразу.
+routing_heal() {
+    [[ -n $ACTIVE_EXIT ]] || return 0
+    routing_ok && return 0
+    routing_lock
+    if ! routing_ok; then
+        apply_all
+        exit_event "Правила маршрутизации пропали (их стёрла другая программа), каскад вернул их"
+    fi
+    exec 9>&-
+}
+
 exit_watch() { # запускается таймером каждые 30 секунд
     [[ -n $ACTIVE_EXIT ]] || return 0
+    routing_heal
     if (( ! AUTO_FAILOVER )) || (( $(exit_count) < 2 )); then rm -f "$EXITS_DIR/watch.state"; return 0; fi
     exec 7>"$EXITS_DIR/watch.lock"
     flock -n 7 || return 0
@@ -3688,7 +3723,7 @@ remove_entry() {
     ip rule del fwmark "$WARP_MARK/$WARP_MARK" table "$WARP_TABLE" 2>/dev/null || true
     ip route flush table "$WARP_TABLE" 2>/dev/null || true
     rm -f /etc/systemd/system/awg-cascade-proxy.service
-    rm -f /etc/amnezia/amneziawg/awgwarp.conf
+    rm -f /etc/amnezia/amneziawg/awgwarp.conf "$NETWORKD_DROPIN"
     rm -rf /opt/awg-cascade
     local i
     for i in $(exit_ifaces); do

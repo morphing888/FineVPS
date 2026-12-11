@@ -103,7 +103,7 @@ export AWGC_NO_QUEUE=1 # в ядре стенда нет очередей nfqueu
 export AWGC_YT_DEFAULT=exit # прежние проверки начинают с YouTube через сервер 2
 export AWGC_BLOCKCHECK_LOG=$W/bc-sample.log # готовый журнал вместо настоящего blockcheck2
 printf '* COVERAGE\n3/3 : curl_test_https_tls13 ipv4 : nfqws2 --payload=tls_client_hello --lua-desync=multisplit:pos=2\n\nblockcheck optimizes test sequence.\n' >"$W/bc-sample.log"
-export AWGC_STATE=/etc/awg-test/state AWGC_AWG_DIR=/etc/awg-test/awg AWGC_SKIP_PACKAGES=1 AWGC_NO_SYSTEMD=1
+export AWGC_STATE=/etc/awg-test/state AWGC_AWG_DIR=/etc/awg-test/awg AWGC_SKIP_PACKAGES=1 AWGC_NO_SYSTEMD=1 AWGC_NETWORKD_DROPIN=/etc/awg-test/networkd.conf
 export AWGC_RU_URLS="file://$W/ru.zone"
 # Источники списков сервисов: RIPEstat и v2fly. Не все файлы есть: так проверяется отказ источника.
 export AWGC_RIPE_URL="file://$W/ripe/@ASN@.json" AWGC_V2FLY_URL="file://$W/v2fly"
@@ -256,6 +256,25 @@ client_down
 t "имя с недопустимыми символами отклонено" bash -c "! '$BIN' add 'a b;rm' >/dev/null 2>&1"
 t "ключи закрыты от других" test "$(stat -c %a "$AWGC_STATE/keys")" = 700
 t "настройки закрыты от других" test "$(stat -c %a "$AWGC_AWG_DIR/awgclients.conf")" = 600
+
+echo "--- стёртые правила маршрутизации ---"
+t "systemd-networkd запрещено стирать правила" grep -qx 'ManageForeignRoutingPolicyRules=no' /etc/awg-test/networkd.conf
+client_up andrey
+ip netns exec entry ip rule del fwmark 0x100000/0x100000 table 8701
+t "без правила зарубежный трафик идёт мимо туннеля" test "$(seen $WORLD_SITE)" != "$EXIT_WAN"
+"${ENT[@]}" exit watch >/dev/null 2>&1
+t "наблюдение вернуло правило" test "$(seen $WORLD_SITE)" = "$EXIT_WAN"
+t "возврат записан в журнал" grep -q 'Правила маршрутизации пропали' "$AWGC_STATE/exits/events.log"
+ip netns exec entry ip route flush table 8701
+"${ENT[@]}" exit watch >/dev/null 2>&1
+t "наблюдение вернуло маршруты в туннель" test "$(seen $WORLD_SITE)" = "$EXIT_WAN"
+ip netns exec entry iptables -w 10 -t mangle -D PREROUTING -j AWGC_PRE
+"${ENT[@]}" exit watch >/dev/null 2>&1
+t "наблюдение вернуло правила фаервола" ip netns exec entry iptables -w 10 -t mangle -C PREROUTING -j AWGC_PRE
+n=$(grep -c 'Правила маршрутизации пропали' "$AWGC_STATE/exits/events.log")
+"${ENT[@]}" exit watch >/dev/null 2>&1
+t "когда всё на месте, наблюдение ничего не трогает" test "$(grep -c 'Правила маршрутизации пропали' "$AWGC_STATE/exits/events.log")" -eq "$n"
+client_down
 
 . "$HERE/youtube-stand.inc"
 . "$HERE/routes-stand.inc"
