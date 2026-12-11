@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.6"
+VERSION="0.9.7"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -1277,6 +1277,7 @@ cmd_status() {
 TLS_FAKE="fake:blob=fake_default_tls:tcp_md5"
 yt_presets() {
     local h="--out-range=-d10 --payload=tls_client_hello" z="zapret2" tp="zapret: программа tpws" bd="ByeDPI"
+    local tv="Для телевизоров и приложений"
     cat <<EOF
 t2|$tp|Разрезание на TLS-записи|Делит начальный запрос внутри TLS. Включается при установке|proxy-tpws|--tlsrec=sniext+1 --split-pos=midsld
 t1|$tp|Разрезание и обратный порядок|Работает как прокси на сервере. Может добавить небольшую задержку|proxy-tpws|--split-pos=1,midsld --disorder=tls
@@ -1290,6 +1291,12 @@ p6|$z|Фальшивый запрос с другим номером|Фальш�
 p7|$z|Запросы к разрешённому сайту|Фальшивые запросы к vk.com, настоящий разрезан|nfq|$h --lua-desync=$TLS_FAKE:repeats=6:tls_mod=rnd,dupsid,sni=vk.com --lua-desync=multisplit:pos=1,midsld
 p8|$z|Ограниченное время жизни|Фальшивые пакеты затухают по пути и не доходят до сайта|nfq|$h --lua-desync=fake:blob=fake_default_tls:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:tcp_md5 --lua-desync=fakedsplit:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:tcp_md5
 p9|GoodbyeDPI|Приёмы GoodbyeDPI|Сама программа только для Windows. Здесь её режим -9 повторён через zapret2|nfq|$h --lua-desync=fake:blob=fake_default_tls:tcp_seq=-10000 --lua-desync=fake:blob=fake_default_tls:badsum --lua-desync=multidisorder:pos=2
+x1|$tv|Узкое окно: устройство само режет запрос|Каскад занижает окно TCP в ответе сайта, и устройство отправляет начало соединения по частям. Не зависит от того, какое устройство. Действует на все сайты с сервера 1|nfq|@all --in-range=-n1 --lua-desync=wsize:wsize=1:scale=6 --in-range=x
+x2|$tv|Узкое окно 40 байт|То же, но первая часть запроса 40 байт, а скорость отправки не снижается|nfq|@all --in-range=-n1 --lua-desync=wsize:wsize=40 --in-range=x
+x3|$tv|Фальшивые запросы к fonts.google.com|Как «Запросы к Google», но с адресом, который советуют на форумах для приложений|nfq|$h --lua-desync=$TLS_FAKE:repeats=6:tls_mod=rnd,dupsid,sni=fonts.google.com --lua-desync=multidisorder:pos=1,midsld
+x4|$tv|Фальшивка со сдвигом метки времени|Сайт отбрасывает фальшивый запрос по неверной метке времени, а блокировка его принимает|nfq|$h --lua-desync=fake:blob=fake_default_tls:tcp_ts=-1000:repeats=6 --lua-desync=multisplit:pos=1,midsld
+x5|$tv|Фальшивка с TTL 4 и разрезание|Сочетание, которое на форумах называли рабочим для телевизоров Samsung|nfq|$h --lua-desync=fake:blob=fake_default_tls:ip_ttl=4:tcp_md5 --lua-desync=multisplit:pos=1
+x6|$tv|Подмена имени сайта внутри запроса|Части с настоящим именем сайта перемешаны с фальшивыми|nfq|$h --lua-desync=hostfakesplit:midhost=midsld:tcp_md5:repeats=2
 b1|$bd|Обратный порядок и TLS-записи|Срабатывает при обрыве соединения. Пример из документации ByeDPI|proxy-byedpi|--disorder 1 --auto=torst --tlsrec 1+s
 b2|$bd|Фальшивый пакет с малым временем жизни|Фальшивый пакет затухает по пути к сайту|proxy-byedpi|--fake -1 --ttl 8
 b3|$bd|Фальшивый пакет и TLS-записи|Фальшивый пакет с подписью MD5, запрос разделён внутри TLS|proxy-byedpi|--fake -1 --md5sig --tlsrec 1+s
@@ -1305,11 +1312,20 @@ preset_args() {
         [[ -s $YT_DIR/found.strategy ]] && cat "$YT_DIR/found.strategy"
         return
     fi
+    if [[ $1 =~ ^f([0-9]+)$ ]]; then
+        [[ -s $YT_DIR/found.list ]] && sed -n "${BASH_REMATCH[1]}p" "$YT_DIR/found.list" | cut -d'|' -f3-
+        return
+    fi
     preset_field "$1" 6
 }
 
+yt_engine_of() { # программа, которая выполняет способ
+    if [[ $1 == found || $1 =~ ^f[0-9]+$ ]]; then printf 'nfq'; return; fi
+    preset_field "$1" 5
+}
+
 yt_engine() {
-    if [[ -z $YOUTUBE_PRESET || $YOUTUBE_PRESET == found ]]; then printf 'nfq'; return; fi
+    if [[ -z $YOUTUBE_PRESET || $YOUTUBE_PRESET == found || $YOUTUBE_PRESET =~ ^f[0-9]+$ ]]; then printf 'nfq'; return; fi
     preset_field "$YOUTUBE_PRESET" 5
 }
 
@@ -1319,11 +1335,11 @@ preset_mark() { # отметка: good, bad или пусто
 
 yt_set_preset() {
     local id=$1 args
-    [[ $id =~ ^(p[0-9]+|t[0-9]+|b[0-9]+|warp|found)$ ]] || die "неизвестный способ: $id"
+    [[ $id =~ ^(p[0-9]+|t[0-9]+|b[0-9]+|x[0-9]+|f[0-9]+|warp|found)$ ]] || die "неизвестный способ: $id"
     args=$(preset_args "$id")
     [[ -n $args ]] || die "неизвестный способ: $id"
     install_yt_deps
-    if [[ $id == p* || $id == found ]]; then zapret_install; else tools_install; fi
+    if [[ $(yt_engine_of "$id") == nfq ]]; then zapret_install; else tools_install; fi
     mkdir -p "$YT_DIR"
     chmod 700 "$YT_DIR"
     printf '%s\n' "$args" >"$YT_DIR/strategy"
@@ -1334,7 +1350,7 @@ yt_set_preset() {
 
 yt_mark() {
     local id=$1 val=${2:-}
-    [[ $id =~ ^(p[0-9]+|t[0-9]+|b[0-9]+|warp|found|direct)$ ]] || die "неизвестный способ: $id"
+    [[ $id =~ ^(p[0-9]+|t[0-9]+|b[0-9]+|x[0-9]+|f[0-9]+|warp|found|direct)$ ]] || die "неизвестный способ: $id"
     [[ $val =~ ^(good|bad|none)$ ]] || die "отметка: good, bad или none"
     mkdir -p "$YT_DIR"
     touch "$YT_DIR/marks"
@@ -1438,11 +1454,20 @@ nfq_opts() { # настройки программы обхода
     printf -- '--qnum=%s --fwmark=%s --uid=65534:65534' "$NFQ_QUEUE" "$NFQ_MARK"
     printf -- ' --lua-init=@%s/lua/zapret-lib.lua --lua-init=@%s/lua/zapret-antidpi.lua --lua-init=@%s/lua/zapret-auto.lua' \
         "$ZAPRET_DIR" "$ZAPRET_DIR" "$ZAPRET_DIR"
-    printf -- ' --filter-tcp=443 --filter-l7=tls --hostlist=%s/awgc/hosts.txt' "$ZAPRET_DIR"
+    local s
+    s=$(cat "$YT_DIR/strategy")
+    if [[ $s == "@all "* ]]; then
+        # Узкое окно меняет ответ сайта (SYN,ACK), а в нём ещё нет имени сайта: список адресов
+        # YouTube и распознавание TLS к нему не применить. Действует на всё, что идёт с сервера 1.
+        s=${s#@all }
+        printf -- ' --filter-tcp=443'
+    else
+        printf -- ' --filter-tcp=443 --filter-l7=tls --hostlist=%s/awgc/hosts.txt' "$ZAPRET_DIR"
+    fi
     # nfqws2 разбирает файл как командную строку: знаки < ( | в стратегии нужно закрыть кавычками.
     local a q="'" e="'\\''"
     set -f
-    for a in $(cat "$YT_DIR/strategy"); do printf " '%s'" "${a//$q/$e}"; done
+    for a in $s; do printf " '%s'" "${a//$q/$e}"; done
     set +f
     printf '\n'
 }
@@ -1809,8 +1834,16 @@ yt_json() {
         first=0
         printf '{"id":"%s","group":"%s","name":"%s","desc":"%s","mark":"%s"}' "$id" "$group" "$name" "$desc" "$(preset_mark "$id")"
     done < <(yt_presets)
-    if [[ -s $YT_DIR/found.strategy ]]; then
+    if [[ -s $YT_DIR/found.strategy ]] && { [[ ! -s $YT_DIR/found.list ]] || [[ $YOUTUBE_PRESET == found ]]; }; then
         printf ',{"id":"found","group":"Подбор","name":"Подобранный на этом сервере","desc":"Найден проверкой blockcheck2","mark":"%s"}' "$(preset_mark found)"
+    fi
+    if [[ -s $YT_DIR/found.list ]]; then
+        local n=0 cov fn
+        while IFS='|' read -r cov fn _; do
+            n=$((n + 1))
+            printf ',{"id":"f%d","group":"Найдено глубоким подбором","name":"Вариант %d: %s","desc":"Прошёл проверку для %s адресов YouTube","mark":"%s"}' \
+                "$n" "$n" "${fn//\"/}" "${cov%%/*} из ${cov#*/}" "$(preset_mark "f$n")"
+        done <"$YT_DIR/found.list"
     fi
     local res="" started=0
     if [[ -s $YT_DIR/result ]]; then res=$(cat "$YT_DIR/result"); fi
@@ -1868,7 +1901,17 @@ zapret_install() {
 parse_blockcheck() { # файл журнала -> результат в каталоге YT_DIR
     local log=$1 lines best
     lines=$(awk '/^\* COVERAGE/ {on=1; next} /^blockcheck optimizes|^Please note/ {on=0} on && / : nfqws2 / {print}' "$log")
-    rm -f "$YT_DIR/found.strategy" "$YT_DIR/coverage"
+    rm -f "$YT_DIR/found.strategy" "$YT_DIR/coverage" "$YT_DIR/found.list"
+    # Все рабочие сочетания: «доля|название|параметры», без повторов, по убыванию доли, не больше 40.
+    printf '%s\n' "$lines" | awk -F' : nfqws2 ' 'NF == 2 && !seen[$2]++ {
+            split($1, c, " "); n = split($2, w, " "); f = ""
+            for (i = 1; i <= n; i++) if (w[i] ~ /^--lua-desync=/) {
+                d = substr(w[i], 14); sub(/:.*/, "", d)
+                if (index(" " f " ", " " d " ") == 0) f = f (f == "" ? "" : " + ") d
+            }
+            print c[1] "|" f "|" $2
+        }' | head -n 40 >"$YT_DIR/found.list"
+    [[ -s $YT_DIR/found.list ]] || rm -f "$YT_DIR/found.list"
     best=$(printf '%s\n' "$lines" | grep 'tls13' | head -n 1 || true)
     if [[ -z $best ]]; then best=$(printf '%s\n' "$lines" | grep . | head -n 1 || true); fi
     if [[ -n $best ]]; then
@@ -1935,7 +1978,7 @@ cmd_youtube_test() {
         systemd-run --quiet --unit=awg-cascade-yttest --collect "$BIN" youtube-test --run
     fi
     say "Подбор запущен и может занять больше часа. Закрывать окно можно."
-    say "Найденный способ появится в списке панели. Журнал: $YT_DIR/blockcheck.log"
+    say "Все найденные способы появятся в списке панели. Журнал: $YT_DIR/blockcheck.log"
 }
 
 yt_auto_active() {
@@ -2062,7 +2105,7 @@ yt_auto_probe() { # $1=preset_id -> "мс приложения", где прил
 
 yt_auto_candidates() {
     printf 'direct|Без обхода|С сервера 1 без обхода\n'
-    yt_presets | awk -F'|' '$1 != "warp" {printf "%s|%s|%s\n", $1, $2, $3}'
+    yt_presets | awk -F'|' '$1 != "warp" && $6 !~ /^@all / {printf "%s|%s|%s\n", $1, $2, $3}'
     if [[ -s $YT_DIR/found.strategy ]]; then
         printf 'found|Подбор|Подобранный на этом сервере\n'
     fi

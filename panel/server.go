@@ -665,7 +665,7 @@ func (a *App) youtubeAppVia2(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
-var presetRe = regexp.MustCompile(`^(p[0-9]{1,2}|t[0-9]{1,2}|b[0-9]{1,2}|warp|found)$`)
+var presetRe = regexp.MustCompile(`^(p[0-9]{1,2}|t[0-9]{1,2}|b[0-9]{1,2}|x[0-9]{1,2}|f[0-9]{1,2}|warp|found)$`)
 
 func (a *App) youtubePreset(w http.ResponseWriter, r *http.Request) {
 	var req struct {
