@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.7"
+VERSION="0.9.8"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -1931,20 +1931,23 @@ yt_test_run() {
     trap 'if [[ $(cat "$YT_DIR/test.state") == running ]]; then printf "failed\n" >"$YT_DIR/test.state"; fi' EXIT
     install_yt_deps
     zapret_install
-    local was=$YOUTUBE_MODE
+    local was=$YOUTUBE_MODE rc=0
     if [[ $was == bypass ]]; then yt_set_mode direct >/dev/null; fi
     if [[ -n ${AWGC_BLOCKCHECK_LOG:-} ]]; then # стенд: готовый журнал вместо настоящей проверки
         sleep 2
         cp "$AWGC_BLOCKCHECK_LOG" "$YT_DIR/blockcheck.log"
+        rc=${AWGC_BLOCKCHECK_RC:-0}
     else (
         cd "$ZAPRET_DIR"
+        # YouTube работает на TLS 1.3: проверки TLS 1.2 только съедали время.
         BATCH=1 TEST=standard FWTYPE=nftables IPVS=4 SCANLEVEL=quick REPEATS=2 PARALLEL=0 \
-        ENABLE_HTTP=0 ENABLE_HTTPS_TLS12=1 ENABLE_HTTPS_TLS13=1 ENABLE_HTTP3=0 \
-        DOMAINS="www.youtube.com redirector.googlevideo.com i.ytimg.com youtubei.googleapis.com" \
-        timeout 3000 sh ./blockcheck2.sh
-    ) >"$YT_DIR/blockcheck.log" 2>&1 || true
+        ENABLE_HTTP=0 ENABLE_HTTPS_TLS12=0 ENABLE_HTTPS_TLS13=1 ENABLE_HTTP3=0 \
+        DOMAINS="www.youtube.com redirector.googlevideo.com" \
+        timeout "${AWGC_BLOCKCHECK_TIMEOUT:-7200}" sh ./blockcheck2.sh
+    ) >"$YT_DIR/blockcheck.log" 2>&1 || rc=$?
     fi
     parse_blockcheck "$YT_DIR/blockcheck.log"
+    if [[ $rc == 124 && $(cat "$YT_DIR/result" 2>/dev/null) == none ]]; then printf 'timeout\n' >"$YT_DIR/result"; fi
     if [[ $was == bypass ]]; then yt_set_mode bypass >/dev/null; fi
     printf 'done\n' >"$YT_DIR/test.state"
 }
@@ -3032,21 +3035,32 @@ exit_auto() {
     fi
 }
 
-routing_ok() {
-    has_rule && has_chains || return 1
-    ip -4 route show table "$ROUTE_TABLE" 2>/dev/null | grep -q '^unreachable default' || return 1
-    if ip link show "$IF_UPLINK" >/dev/null 2>&1; then mark_uses_uplink || return 1; fi
+routing_problem() { # что из правил каскада пропало; пусто, если всё на месте
+    if ! has_rule; then printf 'правило маршрутизации'; return; fi
+    if ! has_chains; then printf 'правила фаервола'; return; fi
+    if ! ip -4 route show table "$ROUTE_TABLE" 2>/dev/null | grep -q '^unreachable default'; then
+        printf 'запасной маршрут таблицы %s' "$ROUTE_TABLE"
+        return
+    fi
+    if ip link show "$IF_UPLINK" >/dev/null 2>&1 && ! mark_uses_uplink; then printf 'путь в туннель к серверу 2'; fi
 }
+
+routing_ok() { [[ -z $(routing_problem) ]]; }
 
 # routing_heal: правила каскада может стереть другая программа (systemd-networkd, перезапуск
 # фаервола). Без правила зарубежный трафик идёт мимо туннеля, поэтому возвращаем всё сразу.
+# Короткие пропажи не в счёт: пока туннель к серверу 2 переподключается или настройки
+# применяются, маршрут на секунды исчезает сам. Поэтому сначала ждём и проверяем снова.
 routing_heal() {
     [[ -n $ACTIVE_EXIT ]] || return 0
-    routing_ok && return 0
+    [[ -n $(routing_problem) ]] || return 0
+    sleep "${AWGC_HEAL_WAIT:-5}"
     routing_lock
-    if ! routing_ok; then
+    local p
+    p=$(routing_problem)
+    if [[ -n $p ]]; then
         apply_all
-        exit_event "Правила маршрутизации пропали (их стёрла другая программа), каскад вернул их"
+        exit_event "Пропало: $p. Каскад вернул правила маршрутизации"
     fi
     exec 9>&-
 }
