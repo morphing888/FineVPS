@@ -1870,7 +1870,7 @@ function renderSearch(s) {
   const row = el("div", "opt" + (s.state === "running" ? " active" : ""));
   const info = el("div"), title = el("div", "opt-title");
   title.append(document.createTextNode("Автоподбор через blockcheck2"));
-  let desc = "Проверяет десятки вариантов zapret2 против YouTube прямо с сервера 1. Занимает до 50 минут, на это время YouTube идёт с сервера 1 без обхода.";
+  let desc = "Проверяет сотни вариантов zapret2 против YouTube прямо с сервера 1. Занимает до 2 часов, на это время YouTube идёт с сервера 1 без обхода.";
   if (s.state === "running") {
     title.append(el("span", "tag brand", "Идёт подбор"));
     const t = s.started ? new Date(s.started * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
@@ -1881,6 +1881,9 @@ function renderSearch(s) {
     desc = nf > 1
       ? "Все прошедшие проверку варианты появились выше в группе «Найдено глубоким подбором», сначала те, что подошли большему числу адресов. Включай по одному и проверяй видео на каждом устройстве, особенно на телевизоре и в приложении на телефоне."
       : "Он появился выше в группе «Подбор» → «Подобранный на этом сервере». Включи его и проверь видео.";
+  } else if (s.state === "done" && s.result === "timeout") {
+    title.append(el("span", "tag warn", "Не успел"));
+    desc = "Подбор не уложился в 2 часа и остановился, не дойдя до конца списка. Рабочих вариантов к этому моменту не нашлось. Можно запустить снова или выбрать «Через сервер 2».";
   } else if (s.state === "done" && s.result === "nobypass") {
     title.append(el("span", "tag on", "Обход не нужен"));
     desc = "YouTube с этого сервера открывается без обхода. Выбери «С сервера 1 без обхода».";

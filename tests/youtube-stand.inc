@@ -68,6 +68,13 @@ t "второй подбор не запускается" bash -c "! ip netns ex
 for i in $(seq 20); do "$BIN" youtube json | grep -q '"state":"running"' || break; sleep 0.5; done
 t "подбор закончился, способ найден" bash -c "'$BIN' youtube json | grep -q '\"search\":{\"state\":\"done\",\"result\":\"found\"'"
 t "найденный способ записан" grep -q 'multisplit:pos=2' "$AWGC_STATE/youtube/found.strategy"
+cp "$AWGC_STATE/youtube/found.list" "$W/list.keep"
+printf '* checking system\nLinux detected\n' >"$W/bc3.log"
+AWGC_BLOCKCHECK_LOG="$W/bc3.log" AWGC_BLOCKCHECK_RC=124 "${ENT[@]}" youtube-test >/dev/null 2>&1
+for i in $(seq 20); do "$BIN" youtube json | grep -q '"search":{"state":"running"' || break; sleep 0.5; done
+t "подбор, остановленный по времени: «не успел»" bash -c "'$BIN' youtube json | grep -q '\"search\":{\"state\":\"done\",\"result\":\"timeout\"'"
+cp "$W/list.keep" "$AWGC_STATE/youtube/found.list"
+cp "$W/strategy.keep" "$AWGC_STATE/youtube/found.strategy"
 printf 'running\n' >"$AWGC_STATE/youtube/test.state"
 t "подбор без процесса считается прерванным" bash -c "'$BIN' youtube json | grep -q '\"state\":\"failed\"'"
 cp "$W/strategy.keep" "$AWGC_STATE/youtube/found.strategy"
