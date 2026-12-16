@@ -283,6 +283,69 @@
             <button class="primary" type="submit">Сменить пароль</button>
           </form>
         </section>
+        <section class="card col-12" id="security-card">
+          <div class="card-head">
+            <div>
+              <h2>Безопасность и порты</h2>
+              <p class="dim sec-lead">Аудит портов, открытых в интернет, и защита серверов через UFW, Fail2ban и SSH-ключи.</p>
+            </div>
+            <button id="btn-sec-scan" class="small" type="button">Обновить скан</button>
+          </div>
+          <p id="sec-error" class="error" role="alert" hidden></p>
+          <div class="sec-grid">
+            <div class="sec-col" id="sec-s1">
+              <div class="sec-col-head">
+                <h3>Сервер 1 (входной)</h3>
+                <div class="sec-badges" id="sec-s1-badges"></div>
+              </div>
+              <div class="sec-ports" id="sec-s1-ports"><span class="dim">Нажми «Обновить скан» или подожди загрузки…</span></div>
+              <label class="sec-label" for="sec-s1-extra">Доп. разрешённые порты (через запятую)</label>
+              <input id="sec-s1-extra" placeholder="например, 443/tcp, 80/tcp" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="sec-col" id="sec-s2">
+              <div class="sec-col-head">
+                <h3>Сервер 2 (выходной)</h3>
+                <div class="sec-badges" id="sec-s2-badges"></div>
+              </div>
+              <div class="sec-ports" id="sec-s2-ports"><span class="dim">Загрузка…</span></div>
+              <label class="sec-label" for="sec-s2-extra">Доп. разрешённые порты (через запятую)</label>
+              <input id="sec-s2-extra" placeholder="например, 443/tcp" autocomplete="off" spellcheck="false">
+              <label class="sec-check sec-check-sub">
+                <input type="checkbox" id="sec-restrict-exit">
+                <span>Открыть порт туннеля только для IP Сервера 1</span>
+              </label>
+            </div>
+          </div>
+          <div class="sec-controls">
+            <div class="sec-target-row">
+              <span class="dim">Применить к:</span>
+              <div class="pills" id="sec-target-pills" role="group" aria-label="Выбор серверов">
+                <button type="button" data-sec-target="both" aria-pressed="true">Оба сервера</button>
+                <button type="button" data-sec-target="server1" aria-pressed="false">Только Сервер 1</button>
+                <button type="button" data-sec-target="server2" aria-pressed="false">Только Сервер 2</button>
+              </div>
+            </div>
+            <div class="sec-opts-row">
+              <label class="sec-check">
+                <input type="checkbox" id="sec-opt-ufw" checked>
+                <span>Закрыть лишние порты (UFW)</span>
+              </label>
+              <label class="sec-check">
+                <input type="checkbox" id="sec-opt-f2b" checked>
+                <span>Включить Fail2ban для SSH</span>
+              </label>
+              <label class="sec-check">
+                <input type="checkbox" id="sec-opt-ssh">
+                <span>Отключить вход SSH по паролю (только ключи)</span>
+              </label>
+            </div>
+            <div class="sec-actions">
+              <button id="btn-sec-apply" class="primary" type="button">Применить защиту</button>
+              <span class="dim sec-note">VPN-маршрутизация (FORWARD) и текущий порт SSH сохраняются автоматически.</span>
+            </div>
+          </div>
+          <ul id="sec-result" class="checks" hidden></ul>
+        </section>
       </div>
     </section>
 

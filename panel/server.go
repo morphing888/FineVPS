@@ -129,6 +129,7 @@ type App struct {
 	static   http.Handler
 	cliMu    sync.Mutex
 	setupMu  sync.Mutex
+	secMu    sync.Mutex
 	job      setupJob
 	exitJob  setupJob
 	uplinkIf string // туннель активного сервера 2, который видел Telegram proxy
@@ -241,6 +242,8 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /telegram/qr.svg", a.auth(a.telegramQR))
 	api.HandleFunc("POST /telegram/apply", a.auth(a.telegramApply))
 	api.HandleFunc("POST /telegram/secret", a.auth(a.telegramNewSecret))
+	api.HandleFunc("GET /security", a.auth(a.securityGet))
+	api.HandleFunc("POST /security/apply", a.auth(a.securityApply))
 
 	apiPrefix := a.cfg.Base + "/api"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

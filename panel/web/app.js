@@ -250,6 +250,7 @@ async function refresh(force = false) {
         const x = await api("exits");
         if (page !== at) return;
         renderServers(d, x);
+        if (!secAttempted) loadSecurity();
       }
     }
   } catch (_) {
@@ -2185,3 +2186,180 @@ function openTelegramQR(title, type) {
 
 $("tg-qr-link").onclick = () => openTelegramQR("MTProto Proxy", "mtproto");
 $("tg-web-qr").onclick = () => openTelegramQR("Telegram Web Proxy", "web");
+
+// ---------- Безопасность и порты ----------
+let secData = null, secAttempted = false, secLoading = false, secTarget = "both", secBusy = false;
+
+function parseExtraInput(val) {
+  return val.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function renderServerSecurity(prefix, s) {
+  const badges = $(prefix + "-badges");
+  const portsBox = $(prefix + "-ports");
+  if (!s) return;
+  const extraInput = $(prefix + "-extra");
+  if (document.activeElement !== extraInput && Array.isArray(s.extraAllowed)) {
+    extraInput.value = s.extraAllowed.join(", ");
+  }
+  if (!s.available) {
+    badges.replaceChildren(el("span", "tag off", "Нет доступа"));
+    portsBox.replaceChildren(el("p", "dim", s.error || "Не удалось подключиться к серверу."));
+    return;
+  }
+  const bList = [];
+  bList.push(el("span", "tag " + (s.ufwActive ? "on" : "off"), s.ufwActive ? "UFW активен" : (s.ufwInstalled ? "UFW выкл" : "UFW нет")));
+  bList.push(el("span", "tag " + (s.fail2banActive ? "on" : "off"), s.fail2banActive ? "Fail2ban" : "Fail2ban выкл"));
+  if (!s.sshRootLogin) {
+    bList.push(el("span", "tag off", "SSH: неизвестно"));
+  } else {
+    const sshSafe = !s.sshPasswordAuth && s.sshRootLogin !== "yes";
+    bList.push(el("span", "tag " + (sshSafe ? "on" : "off"), sshSafe ? "SSH: ключи" : "SSH: пароль"));
+  }
+  badges.replaceChildren(...bList);
+
+  if (!s.ports || !s.ports.length) {
+    portsBox.replaceChildren(el("p", "dim", "Открытых наружу портов не найдено."));
+  } else {
+    portsBox.replaceChildren(...s.ports.map(p => {
+      const row = el("div", "sec-port-row");
+      const left = el("div", "sec-port-left");
+      left.append(
+        el("span", "sec-port-num", p.port + "/" + p.proto),
+        el("span", "sec-port-proc", p.process)
+      );
+      const tagCls = p.status === "extra" ? "tag off" : "tag on";
+      const tagText = p.status === "extra" ? "Сторонний" : p.label;
+      row.append(left, el("span", tagCls, tagText));
+      return row;
+    }));
+  }
+}
+
+function renderSecurity(rep) {
+  secData = rep;
+  renderServerSecurity("sec-s1", rep.server1);
+  renderServerSecurity("sec-s2", rep.server2);
+  $("sec-restrict-exit").checked = !!(rep.server2 && rep.server2.restrictExitToS1);
+}
+
+async function loadSecurity() {
+  if (secBusy || secLoading) return;
+  secLoading = true;
+  secAttempted = true;
+  const btn = $("btn-sec-scan");
+  const applyBtn = $("btn-sec-apply");
+  const errEl = $("sec-error");
+  errEl.hidden = true;
+  btn.disabled = true;
+  applyBtn.disabled = true;
+  try {
+    const rep = await api("security");
+    if (!secBusy) renderSecurity(rep);
+  } catch (e) {
+    if (!secBusy) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  } finally {
+    secLoading = false;
+    if (!secBusy) {
+      btn.disabled = false;
+      applyBtn.disabled = false;
+    }
+  }
+}
+
+$("btn-sec-scan").onclick = () => loadSecurity();
+
+document.querySelectorAll("#sec-target-pills button[data-sec-target]").forEach(btn => {
+  btn.onclick = () => {
+    secTarget = btn.dataset.secTarget;
+    document.querySelectorAll("#sec-target-pills button[data-sec-target]").forEach(b => {
+      b.setAttribute("aria-pressed", String(b === btn));
+    });
+  };
+});
+
+$("btn-sec-apply").onclick = async () => {
+  const errEl = $("sec-error");
+  const resEl = $("sec-result");
+  errEl.hidden = true;
+  if (secLoading || !secData) {
+    errEl.textContent = "Сначала дождись завершения скана (или нажми «Обновить скан»).";
+    errEl.hidden = false;
+    return;
+  }
+
+  const doUFW = $("sec-opt-ufw").checked;
+  const doF2B = $("sec-opt-f2b").checked;
+  const doSSH = $("sec-opt-ssh").checked;
+  if (!doUFW && !doF2B && !doSSH) {
+    errEl.textContent = "Выбери хотя бы одно действие (UFW, Fail2ban или SSH).";
+    errEl.hidden = false;
+    return;
+  }
+
+  const targets = secTarget === "both" ? ["server1", "server2"] : [secTarget];
+  const targetLabel = secTarget === "both" ? "обоих серверах (Сервер 1 и Сервер 2)"
+    : (secTarget === "server1" ? "Сервере 1" : "Сервере 2");
+
+  const acts = [];
+  if (doUFW) acts.push("закрыть лишние порты через UFW");
+  if (doF2B) acts.push("включить Fail2ban для SSH");
+  if (doSSH) acts.push("отключить вход SSH по паролю (только если найдены SSH-ключи)");
+
+  const ok = await confirmBox(
+    "Применить защиту?",
+    "На " + targetLabel + " будет выполнено: " + acts.join(", ") + ". Текущие порты SSH и FineVPS останутся открытыми.",
+    "Применить"
+  );
+  if (!ok) return;
+
+  secBusy = true;
+  const btn = $("btn-sec-apply");
+  const scanBtn = $("btn-sec-scan");
+  btn.disabled = true;
+  scanBtn.disabled = true;
+  btn.textContent = "Применяю…";
+  try {
+    const payload = {
+      targets,
+      ufw: doUFW,
+      fail2ban: doF2B,
+      sshKeyOnly: doSSH,
+      extraPorts: {},
+    };
+    if (targets.includes("server1")) payload.extraPorts.server1 = parseExtraInput($("sec-s1-extra").value);
+    if (targets.includes("server2")) {
+      payload.extraPorts.server2 = parseExtraInput($("sec-s2-extra").value);
+      payload.restrictExitToS1 = $("sec-restrict-exit").checked;
+    }
+    const resp = await api("security/apply", {
+      method: "POST",
+      body: payload,
+    });
+    if (resp.report) renderSecurity(resp.report);
+    const items = [];
+    (resp.results || []).forEach(r => {
+      const name = r.target === "server1" ? "Сервер 1" : "Сервер 2";
+      if (r.ok) {
+        const msg = (r.actions && r.actions.length) ? r.actions.join("; ") : "выполнено";
+        items.push(el("li", "ok", name + ": " + msg));
+      } else {
+        items.push(el("li", "no", name + ": " + (r.error || "ошибка")));
+      }
+    });
+    resEl.replaceChildren(...items);
+    resEl.hidden = items.length === 0;
+    toast(resp.ok ? "Защита применена" : "Есть ошибки — проверь отчёт ниже");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  } finally {
+    secBusy = false;
+    btn.disabled = false;
+    scanBtn.disabled = false;
+    btn.textContent = "Применить защиту";
+  }
+};
