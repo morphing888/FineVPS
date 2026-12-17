@@ -194,14 +194,14 @@ $("logout-m").onclick = logout;
 // ---------- навигация ----------
 function stopPoll() { clearTimeout(timer); timer = null; }
 function go(name) {
-  if (!["users", "traffic", "servers", "youtube", "routes", "updates", "telegram"].includes(name)) name = "traffic";
+  if (!["users", "traffic", "servers", "youtube", "routes", "desync", "updates", "telegram"].includes(name)) name = "traffic";
   page = name;
   history.replaceState(null, "", "#" + name);
   document.querySelectorAll(".tab[data-page]").forEach(t => {
     if (t.dataset.page === name) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
   });
   document.querySelectorAll(".page").forEach(p => { p.hidden = p.id !== "page-" + name; });
-  if (["servers", "updates", "telegram"].includes(name)) $("more-tab").setAttribute("aria-current", "page"); else $("more-tab").removeAttribute("aria-current");
+  if (["desync", "servers", "updates", "telegram"].includes(name)) $("more-tab").setAttribute("aria-current", "page"); else $("more-tab").removeAttribute("aria-current");
   closeSheet();
   refresh();
 }
@@ -223,6 +223,13 @@ async function refresh(force = false) {
       const d = await api("routes");
       if (page === at) renderRoutes(d);
       return; // страница не обновляется сама: на ней вводят адреса
+    }
+    else if (at === "desync") {
+      const ds = await api("desync");
+      if (page !== at) return;
+      renderDesync(ds, force);
+      timer = setTimeout(() => refresh(false), ds.installState === "running" ? 2000 : 3000);
+      return;
     }
     else if (at === "telegram") {
       const t = await api("telegram");
@@ -250,6 +257,7 @@ async function refresh(force = false) {
         const x = await api("exits");
         if (page !== at) return;
         renderServers(d, x);
+        if (!secAttempted) loadSecurity();
       }
     }
   } catch (_) {
@@ -2185,3 +2193,429 @@ function openTelegramQR(title, type) {
 
 $("tg-qr-link").onclick = () => openTelegramQR("MTProto Proxy", "mtproto");
 $("tg-web-qr").onclick = () => openTelegramQR("Telegram Web Proxy", "web");
+
+// ---------- Безопасность и порты ----------
+let secData = null, secAttempted = false, secLoading = false, secTarget = "both", secBusy = false;
+
+function parseExtraInput(val) {
+  return val.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function renderServerSecurity(prefix, s) {
+  const badges = $(prefix + "-badges");
+  const portsBox = $(prefix + "-ports");
+  if (!s) return;
+  const extraInput = $(prefix + "-extra");
+  if (document.activeElement !== extraInput && Array.isArray(s.extraAllowed)) {
+    extraInput.value = s.extraAllowed.join(", ");
+  }
+  if (!s.available) {
+    badges.replaceChildren(el("span", "tag off", "Нет доступа"));
+    portsBox.replaceChildren(el("p", "dim", s.error || "Не удалось подключиться к серверу."));
+    return;
+  }
+  const bList = [];
+  bList.push(el("span", "tag " + (s.ufwActive ? "on" : "off"), s.ufwActive ? "UFW активен" : (s.ufwInstalled ? "UFW выкл" : "UFW нет")));
+  bList.push(el("span", "tag " + (s.fail2banActive ? "on" : "off"), s.fail2banActive ? "Fail2ban" : "Fail2ban выкл"));
+  if (!s.sshRootLogin) {
+    bList.push(el("span", "tag off", "SSH: неизвестно"));
+  } else {
+    const sshSafe = !s.sshPasswordAuth && s.sshRootLogin !== "yes";
+    bList.push(el("span", "tag " + (sshSafe ? "on" : "off"), sshSafe ? "SSH: ключи" : "SSH: пароль"));
+  }
+  if (s.extraPortsCount > 0) {
+    bList.push(el("span", "tag off", s.extraPortsCount + " стор."));
+  }
+  badges.replaceChildren(...bList);
+
+  if (!s.ports || !s.ports.length) {
+    portsBox.replaceChildren(el("p", "dim", "Открытых наружу портов не найдено."));
+  } else {
+    portsBox.replaceChildren(...s.ports.map(p => {
+      const row = el("div", "sec-port-row");
+      const left = el("div", "sec-port-left");
+      left.append(
+        el("span", "sec-port-num", p.port + "/" + p.proto),
+        el("span", "sec-port-proc", p.process)
+      );
+      if (p.status === "required") {
+        row.append(left, el("span", "tag on", p.label));
+      } else {
+        const rule = p.port + "/" + p.proto;
+        const allowed = p.status === "custom";
+        const btn = el("button", "tag-btn " + (allowed ? "on" : "off"), allowed ? "Разрешён" : "Закрыть");
+        btn.type = "button";
+        btn.title = allowed ? "Нажми, чтобы убрать из разрешённых" : "Нажми, чтобы разрешить этот порт в UFW";
+        btn.onclick = () => {
+          const cur = parseExtraInput(extraInput.value);
+          const idx = cur.indexOf(rule);
+          if (idx >= 0) {
+            cur.splice(idx, 1);
+            btn.className = "tag-btn off";
+            btn.textContent = "Закрыть";
+            btn.title = "Нажми, чтобы разрешить этот порт в UFW";
+          } else {
+            cur.push(rule);
+            btn.className = "tag-btn on";
+            btn.textContent = "Разрешён";
+            btn.title = "Нажми, чтобы убрать из разрешённых";
+          }
+          extraInput.value = cur.join(", ");
+        };
+        row.append(left, btn);
+      }
+      return row;
+    }));
+  }
+}
+
+function renderSecurity(rep) {
+  secData = rep;
+  renderServerSecurity("sec-s1", rep.server1);
+  renderServerSecurity("sec-s2", rep.server2);
+  $("sec-restrict-exit").checked = !!(rep.server2 && rep.server2.restrictExitToS1);
+}
+
+async function loadSecurity() {
+  if (secBusy || secLoading) return;
+  secLoading = true;
+  secAttempted = true;
+  const btn = $("btn-sec-scan");
+  const applyBtn = $("btn-sec-apply");
+  const errEl = $("sec-error");
+  errEl.hidden = true;
+  btn.disabled = true;
+  applyBtn.disabled = true;
+  try {
+    const rep = await api("security");
+    if (!secBusy) renderSecurity(rep);
+  } catch (e) {
+    if (!secBusy) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  } finally {
+    secLoading = false;
+    if (!secBusy) {
+      btn.disabled = false;
+      applyBtn.disabled = false;
+    }
+  }
+}
+
+$("btn-sec-scan").onclick = () => loadSecurity();
+
+document.querySelectorAll("#sec-target-pills button[data-sec-target]").forEach(btn => {
+  btn.onclick = () => {
+    secTarget = btn.dataset.secTarget;
+    document.querySelectorAll("#sec-target-pills button[data-sec-target]").forEach(b => {
+      b.setAttribute("aria-pressed", String(b === btn));
+    });
+  };
+});
+
+$("btn-sec-apply").onclick = async () => {
+  const errEl = $("sec-error");
+  const resEl = $("sec-result");
+  errEl.hidden = true;
+  if (secLoading || !secData) {
+    errEl.textContent = "Сначала дождись завершения скана (или нажми «Обновить скан»).";
+    errEl.hidden = false;
+    return;
+  }
+
+  const doUFW = $("sec-opt-ufw").checked;
+  const doF2B = $("sec-opt-f2b").checked;
+  const doSSH = $("sec-opt-ssh").checked;
+  if (!doUFW && !doF2B && !doSSH) {
+    errEl.textContent = "Выбери хотя бы одно действие (UFW, Fail2ban или SSH).";
+    errEl.hidden = false;
+    return;
+  }
+
+  const targets = secTarget === "both" ? ["server1", "server2"] : [secTarget];
+  const targetLabel = secTarget === "both" ? "обоих серверах (Сервер 1 и Сервер 2)"
+    : (secTarget === "server1" ? "Сервере 1" : "Сервере 2");
+
+  const acts = [];
+  if (doUFW) acts.push("закрыть лишние порты через UFW");
+  if (doF2B) acts.push("включить Fail2ban для SSH");
+  if (doSSH) acts.push("отключить вход SSH по паролю (только если найдены SSH-ключи)");
+
+  const ok = await confirmBox(
+    "Применить защиту?",
+    "На " + targetLabel + " будет выполнено: " + acts.join(", ") + ". Текущие порты SSH и FineVPS останутся открытыми.",
+    "Применить"
+  );
+  if (!ok) return;
+
+  secBusy = true;
+  const btn = $("btn-sec-apply");
+  const scanBtn = $("btn-sec-scan");
+  btn.disabled = true;
+  scanBtn.disabled = true;
+  btn.textContent = "Применяю…";
+  try {
+    const payload = {
+      targets,
+      ufw: doUFW,
+      fail2ban: doF2B,
+      sshKeyOnly: doSSH,
+      extraPorts: {},
+    };
+    if (targets.includes("server1")) payload.extraPorts.server1 = parseExtraInput($("sec-s1-extra").value);
+    if (targets.includes("server2")) {
+      payload.extraPorts.server2 = parseExtraInput($("sec-s2-extra").value);
+      payload.restrictExitToS1 = $("sec-restrict-exit").checked;
+    }
+    const resp = await api("security/apply", {
+      method: "POST",
+      body: payload,
+    });
+    if (resp.report) renderSecurity(resp.report);
+    const items = [];
+    (resp.results || []).forEach(r => {
+      const name = r.target === "server1" ? "Сервер 1" : "Сервер 2";
+      if (r.ok) {
+        const msg = (r.actions && r.actions.length) ? r.actions.join("; ") : "выполнено";
+        items.push(el("li", "ok", name + ": " + msg));
+      } else {
+        items.push(el("li", "no", name + ": " + (r.error || "ошибка")));
+      }
+    });
+    resEl.replaceChildren(...items);
+    resEl.hidden = items.length === 0;
+    toast(resp.ok ? "Защита применена" : "Есть ошибки — проверь отчёт ниже");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  } finally {
+    secBusy = false;
+    btn.disabled = false;
+    scanBtn.disabled = false;
+    btn.textContent = "Защитить серверы";
+  }
+};
+
+// ---------- Desync (awgm-box) ----------
+let desyncData = null, desyncBusy = false, desyncPendingEnable = false;
+
+async function applyDesync(enabled, fallbackIface, okToast) {
+  if (desyncBusy) return;
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  desyncBusy = true;
+  const toggleBtn = $("btn-desync-toggle");
+  toggleBtn.disabled = true;
+  try {
+    const r = await api("desync/apply", {
+      method: "POST",
+      body: {
+        enabled,
+        fallbackInterface: fallbackIface || $("desync-fallback").value || "active",
+      },
+    });
+    if (r.status) renderDesync(r.status, true);
+    toast(okToast || (enabled ? "Desync включён" : "Desync отключён"));
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  } finally {
+    desyncBusy = false;
+    toggleBtn.disabled = false;
+  }
+}
+
+function renderDesyncCacheTable(entries) {
+  const body = $("desync-cache-body");
+  const q = ($("desync-cache-filter").value || "").trim().toLowerCase();
+  const list = (entries || []).filter(e => !q || e.host.toLowerCase().includes(q) || e.strategy.toLowerCase().includes(q));
+  if (!list.length) {
+    const msg = q ? "Ничего не найдено по фильтру «" + q + "»."
+      : (desyncData && desyncData.running ? "Кэш пока пуст — открой любой сайт через Сервер 1, и стратегии появятся здесь." : "Desync отключён.");
+    const tr = document.createElement("tr");
+    const td = el("td", "dim", msg);
+    td.colSpan = 5;
+    tr.append(td);
+    body.replaceChildren(tr);
+    return;
+  }
+  const outcomeMap = {
+    verified: ["on", "Подтверждено"],
+    observed: ["on", "Подобрано"],
+    suspected: ["off", "Подозрение"],
+    failure: ["off", "Ошибка"],
+  };
+  body.replaceChildren(...list.map(e => {
+    const tr = document.createElement("tr");
+    const [cls, lbl] = outcomeMap[e.outcome] || ["off", e.outcome || "—"];
+    const tdStatus = document.createElement("td");
+    tdStatus.append(el("span", "tag " + cls, lbl));
+    const lat = e.latencyMs > 0 ? e.latencyMs + " мс" : "—";
+    const stats = (e.success || e.handshakes) + " ок" + (e.failure ? " / " + e.failure + " сб." : "");
+    tr.append(
+      el("td", "desync-host-cell", e.host),
+      el("td", "desync-strat-cell", e.strategy),
+      tdStatus,
+      el("td", "", lat),
+      el("td", "dim", stats)
+    );
+    return tr;
+  }));
+}
+
+function renderDesync(st, forceHydrate) {
+  desyncData = st;
+  const isOn = !!(st.config && st.config.enabled);
+  const tag = $("desync-status-tag");
+  tag.className = "tag " + (st.running ? "on" : "off");
+  tag.textContent = st.running ? "Работает" : (isOn ? "Остановлен" : "Отключён");
+
+  const toggleBtn = $("btn-desync-toggle");
+  if (st.installState === "running") {
+    toggleBtn.textContent = "Устанавливаю awgm-box…";
+    toggleBtn.disabled = true;
+  } else {
+    toggleBtn.disabled = desyncBusy;
+    toggleBtn.textContent = isOn ? "Выключить" : "Включить Desync";
+    toggleBtn.className = isOn ? "small" : "primary";
+  }
+
+  const binInfo = $("desync-bin-info");
+  const instBtn = $("btn-desync-install");
+  const uninstBtn = $("btn-desync-uninstall");
+  if (st.installed) {
+    const stat = st.running && st.interceptedPackets > 0
+      ? " · перехвачено " + num(st.interceptedPackets, 0) + " пак. (" + bytes(st.interceptedBytes || 0) + ")"
+      : "";
+    binInfo.textContent = "awgm-box v" + st.targetVersion + " (desync2)" + stat;
+    instBtn.textContent = "Обновить awgm-box v" + st.targetVersion;
+    uninstBtn.hidden = false;
+  } else {
+    binInfo.textContent = "awgm-box v" + st.targetVersion + " не установлен (~50 МБ)";
+    instBtn.textContent = "Установить awgm-box v" + st.targetVersion;
+    uninstBtn.hidden = true;
+  }
+
+  const instMsg = $("desync-install-msg");
+  if (st.installState === "running") {
+    instBtn.disabled = true;
+    uninstBtn.disabled = true;
+    instMsg.textContent = "Скачивание awgm-box v" + st.targetVersion + " и проверка SHA-256…";
+    instMsg.hidden = false;
+  } else if (st.installState === "error") {
+    desyncPendingEnable = false;
+    instBtn.disabled = false;
+    uninstBtn.disabled = false;
+    instMsg.textContent = "Ошибка установки: " + (st.installError || "неизвестно");
+    instMsg.hidden = false;
+  } else {
+    instBtn.disabled = false;
+    uninstBtn.disabled = false;
+    instMsg.hidden = true;
+    if (desyncPendingEnable && st.installed) {
+      desyncPendingEnable = false;
+      applyDesync(true, $("desync-fallback").value, "awgm-box установлен и Desync включён");
+    }
+  }
+
+  const entries = st.cacheEntries || [];
+  $("desync-cache-info").textContent = "Кэш: " + (st.cacheSizeBytes > 0 ? bytes(st.cacheSizeBytes) : "пуст")
+    + (st.cacheTotalEntries > 0 ? " (" + st.cacheTotalEntries + " записей)" : "");
+  $("desync-cache-sub").textContent = st.running
+    ? "Автообновление каждые 3 сек · показано " + entries.length + (st.cacheTotalEntries > entries.length ? " из " + st.cacheTotalEntries : "")
+    : "Включи Desync, чтобы видеть подбор стратегий в реальном времени";
+
+  const sel = $("desync-fallback");
+  if (document.activeElement !== sel || forceHydrate) {
+    const want = (st.config && st.config.fallbackInterface) || "active";
+    sel.replaceChildren(...(st.tunnels || []).map(t => {
+      const o = el("option", "", t.label);
+      o.value = t.id;
+      return o;
+    }));
+    sel.value = want;
+    if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+  }
+
+  renderDesyncCacheTable(entries);
+}
+
+$("desync-cache-filter").oninput = () => {
+  if (desyncData) renderDesyncCacheTable(desyncData.cacheEntries || []);
+};
+
+$("desync-fallback").onchange = async () => {
+  if (!desyncData || desyncBusy) return;
+  const isOn = !!(desyncData.config && desyncData.config.enabled);
+  await applyDesync(isOn, $("desync-fallback").value, "Зарубежный сервер fallback обновлён");
+};
+
+$("btn-desync-toggle").onclick = async () => {
+  if (!desyncData || desyncBusy) return;
+  const isOn = !!(desyncData.config && desyncData.config.enabled);
+  if (isOn) {
+    await applyDesync(false, $("desync-fallback").value, "Desync отключён");
+    return;
+  }
+  if (!desyncData.installed) {
+    desyncPendingEnable = true;
+    $("desync-error").hidden = true;
+    try {
+      await api("desync/install", { method: "POST" });
+      toast("Скачиваю awgm-box и сразу включу Desync…");
+      refresh(false);
+    } catch (e) {
+      desyncPendingEnable = false;
+      $("desync-error").textContent = e.message;
+      $("desync-error").hidden = false;
+    }
+    return;
+  }
+  await applyDesync(true, $("desync-fallback").value, "Desync включён");
+};
+
+$("btn-desync-install").onclick = async () => {
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  try {
+    await api("desync/install", { method: "POST" });
+    toast("Загрузка awgm-box запущена");
+    refresh(false);
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  }
+};
+
+$("btn-desync-reset-cache").onclick = async () => {
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  try {
+    const r = await api("desync/reset-cache", { method: "POST" });
+    if (r.status) renderDesync(r.status, false);
+    toast("Кэш обучения сброшен");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  }
+};
+
+$("btn-desync-uninstall").onclick = async () => {
+  const ok = await confirmBox(
+    "Удалить awgm-box?",
+    "Desync будет остановлен, правила перехвата сняты, а бинарник awgm-box и кэш обучения удалены с сервера.",
+    "Удалить"
+  );
+  if (!ok) return;
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  try {
+    const r = await api("desync/uninstall", { method: "POST" });
+    if (r.status) renderDesync(r.status, true);
+    toast("awgm-box удалён");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  }
+};

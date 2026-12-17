@@ -127,9 +127,12 @@ type App struct {
 	sessPath string
 	fails    map[string]*failInfo
 	static   http.Handler
-	cliMu    sync.Mutex
-	setupMu  sync.Mutex
-	job      setupJob
+	cliMu         sync.Mutex
+	setupMu       sync.Mutex
+	secMu         sync.Mutex
+	desyncMu      sync.Mutex
+	desyncInstall desyncInstallJob
+	job           setupJob
 	exitJob  setupJob
 	uplinkIf string // туннель активного сервера 2, который видел Telegram proxy
 	tg       *tgproxy.Service
@@ -145,7 +148,7 @@ func NewApp(cfg Config, col *Collector) (*App, error) {
 		log.Printf("telegram proxy start error: %v", err)
 	}
 	col.SetTG(tgSvc)
-	return &App{
+	app := &App{
 		cfg:      cfg,
 		col:      col,
 		authPath: filepath.Join(cfg.State, "panel", "auth.json"),
@@ -154,7 +157,9 @@ func NewApp(cfg Config, col *Collector) (*App, error) {
 		fails:    map[string]*failInfo{},
 		static:   http.FileServer(http.FS(sub)),
 		tg:       tgSvc,
-	}, nil
+	}
+	go app.restoreDesyncOnStartup()
+	return app, nil
 }
 
 func (a *App) Server() (*http.Server, error) {
@@ -168,7 +173,7 @@ func (a *App) Server() (*http.Server, error) {
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       20 * time.Second,
-		WriteTimeout:      130 * time.Second,
+		WriteTimeout:      300 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0), // сканеры портов не должны засорять журнал
 	}, nil
@@ -241,6 +246,13 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /telegram/qr.svg", a.auth(a.telegramQR))
 	api.HandleFunc("POST /telegram/apply", a.auth(a.telegramApply))
 	api.HandleFunc("POST /telegram/secret", a.auth(a.telegramNewSecret))
+	api.HandleFunc("GET /security", a.auth(a.securityGet))
+	api.HandleFunc("POST /security/apply", a.auth(a.securityApply))
+	api.HandleFunc("GET /desync", a.auth(a.desyncGet))
+	api.HandleFunc("POST /desync/install", a.auth(a.desyncInstallStart))
+	api.HandleFunc("POST /desync/uninstall", a.auth(a.desyncUninstall))
+	api.HandleFunc("POST /desync/apply", a.auth(a.desyncApply))
+	api.HandleFunc("POST /desync/reset-cache", a.auth(a.desyncResetCache))
 
 	apiPrefix := a.cfg.Base + "/api"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +266,11 @@ func (a *App) Handler() http.Handler {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			limit := int64(4096)
+			if strings.HasPrefix(p, apiPrefix+"/desync/") {
+				limit = 65536
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			http.StripPrefix(apiPrefix, api).ServeHTTP(w, r)
 		case strings.HasPrefix(p, a.cfg.Base+"/"):
 			http.StripPrefix(a.cfg.Base, a.static).ServeHTTP(w, r)
