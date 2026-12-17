@@ -397,40 +397,45 @@
 
     <!-- Desync (awgm-box) -->
     <section id="page-desync" class="page" hidden>
-      <h1>Desync (самообучение)</h1>
-      <p class="lead">Обход DPI на базе awgm-box с автоподбором стратегии по доменам. Пока стратегия обучается (или если сайт заблокирован по IP), трафик автоматически идёт через выбранный зарубежный туннель.</p>
+      <div class="desync-hero">
+        <div>
+          <h1>Desync (самообучение)</h1>
+          <p class="lead">Обход DPI на базе awgm-box. Пока стратегия подбирается (или если сайт заблокирован по IP), трафик автоматически идёт через выбранный зарубежный туннель.</p>
+        </div>
+        <div class="desync-hero-actions">
+          <span id="desync-status-tag" class="tag off">Отключён</span>
+          <button id="btn-desync-toggle" class="primary" type="button">Включить Desync</button>
+        </div>
+      </div>
+      <p id="desync-install-msg" class="hint" hidden></p>
       <p id="desync-error" class="error" role="alert" hidden></p>
 
-      <div class="grid">
-        <section class="card col-6">
-          <div class="card-head">
-            <div>
-              <h2>Движок awgm-box</h2>
-              <p class="hint" id="desync-bin-info">Проверка статуса…</p>
-            </div>
-            <span id="desync-status-tag" class="tag off">Отключён</span>
-          </div>
-          <div class="desync-install-row">
-            <button id="btn-desync-install" class="small" type="button">Установить awgm-box</button>
-            <button id="btn-desync-reset-cache" class="small" type="button">Сбросить кэш обучения</button>
-            <span class="dim desync-cache-info" id="desync-cache-info"></span>
-          </div>
-          <p id="desync-install-msg" class="hint" hidden></p>
-
-          <form id="desync-form" class="desync-form">
-            <label class="sec-check">
-              <input type="checkbox" id="desync-enabled">
-              <span>Включить самообучающийся Desync</span>
-            </label>
-
-            <label for="desync-fallback">Зарубежный туннель (fallback пока идёт обучение)</label>
+      <form id="desync-form" class="card desync-main-card">
+        <div class="grid">
+          <div class="col-6 desync-col">
+            <label for="desync-fallback">Зарубежный туннель (резерв / fallback)</label>
             <select id="desync-fallback"></select>
+            <p class="dim desync-hint">Через этот туннель пойдёт трафик, если Desync ещё обучается или не может пробить сайт напрямую.</p>
 
-            <label class="sec-check">
-              <input type="checkbox" id="desync-fallback-learning" checked>
-              <span>Пускать трафик через fallback-туннель во время обучения</span>
-            </label>
+            <label class="sec-label">Сервисы для Desync</label>
+            <div class="desync-services" id="desync-services"></div>
+          </div>
 
+          <div class="col-6 desync-col">
+            <label for="desync-custom">Свои домены, IP или подсети (необязательно)</label>
+            <textarea id="desync-custom" class="desync-textarea" rows="6" placeholder="youtube.com&#10;rutracker.org&#10;104.26.0.0/16&#10;1.2.3.4" spellcheck="false"></textarea>
+            <p class="dim desync-count" id="desync-custom-count"></p>
+          </div>
+        </div>
+
+        <div class="desync-footer">
+          <button id="btn-desync-save" class="small" type="submit">Сохранить список и туннель</button>
+          <span class="dim desync-cache-info" id="desync-bin-info"></span>
+        </div>
+
+        <details class="desync-adv">
+          <summary>Дополнительные настройки и диагностика</summary>
+          <div class="desync-adv-body">
             <div class="desync-row2">
               <div>
                 <label for="desync-preset">Режим (пресет)</label>
@@ -449,33 +454,26 @@
                 <input id="desync-ttl" value="24h" placeholder="24h" autocomplete="off" spellcheck="false">
               </div>
             </div>
-
-            <div class="desync-actions">
-              <button id="btn-desync-save" class="primary" type="submit">Сохранить и применить</button>
+            <label class="sec-check">
+              <input type="checkbox" id="desync-fallback-learning" checked>
+              <span>Автоматический fallback через зарубежный туннель</span>
+            </label>
+            <div class="desync-install-row">
+              <button id="btn-desync-install" class="small" type="button">Переустановить awgm-box</button>
+              <button id="btn-desync-reset-cache" class="small" type="button">Сбросить кэш обучения</button>
+              <span class="dim desync-cache-info" id="desync-cache-info"></span>
             </div>
-          </form>
-        </section>
-
-        <section class="card col-6">
-          <h2>Сервисы и свои домены / IP</h2>
-          <p class="hint">Выбери сервисы и/или впиши свои домены, IP-адреса или подсети (по одному в строке или через запятую).</p>
-
-          <div class="desync-services" id="desync-services"></div>
-
-          <label class="sec-label" for="desync-custom">Свои домены, IP или подсети</label>
-          <textarea id="desync-custom" class="desync-textarea" rows="7" placeholder="youtube.com&#10;googlevideo.com&#10;rutracker.org&#10;104.26.0.0/16&#10;1.2.3.4" spellcheck="false"></textarea>
-          <p class="dim desync-count" id="desync-custom-count"></p>
-
-          <div class="desync-probe-box">
-            <label class="sec-label" for="desync-probe-host">Быстрая проверка домена через awgm-box</label>
-            <div class="check-row">
-              <input id="desync-probe-host" placeholder="youtube.com" autocapitalize="none" autocomplete="off" spellcheck="false">
-              <button id="btn-desync-probe" type="button">Проверить</button>
+            <div class="desync-probe-box">
+              <label class="sec-label" for="desync-probe-host">Проверка домена через awgm-box</label>
+              <div class="check-row">
+                <input id="desync-probe-host" placeholder="youtube.com" autocapitalize="none" autocomplete="off" spellcheck="false">
+                <button id="btn-desync-probe" type="button">Проверить</button>
+              </div>
+              <pre id="desync-probe-out" class="desync-probe-out" hidden></pre>
             </div>
-            <pre id="desync-probe-out" class="desync-probe-out" hidden></pre>
           </div>
-        </section>
-      </div>
+        </details>
+      </form>
     </section>
 
     <!-- Telegram Proxy -->

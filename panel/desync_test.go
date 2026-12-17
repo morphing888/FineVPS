@@ -133,8 +133,9 @@ func TestBuildSingboxDesyncConfig(t *testing.T) {
 		`"listen_port": 8704`,
 		`"type": "desync"`,
 		`"preset": "auto"`,
-		`"desync_fallback": "exit-fallback"`,
-		`"fallback_while_learning": true`,
+		`"type": "fallback"`,
+		`"tag": "auto-fb"`,
+		`"final": "auto-fb"`,
 		`"routing_mark": 1048576`,
 		`"action": "sniff"`,
 		`"ip_is_private": true`,
@@ -142,6 +143,9 @@ func TestBuildSingboxDesyncConfig(t *testing.T) {
 		if !strings.Contains(s, needle) {
 			t.Fatalf("singbox config missing %s:\n%s", needle, s)
 		}
+	}
+	if strings.Contains(s, "fallback_while_learning") || strings.Contains(s, "desync_fallback") {
+		t.Fatalf("singbox config must not emit unsupported awgm-box v51 keys:\n%s", s)
 	}
 
 	// 2. Specific exit interface uses disjoint routing_mark 0x400000 (4194304) so Table=off WG interfaces work

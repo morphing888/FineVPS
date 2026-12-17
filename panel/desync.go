@@ -396,18 +396,31 @@ func buildSingboxDesyncConfig(cfg DesyncConfig, cachePath string) ([]byte, error
 	}
 
 	desyncOutbound := map[string]any{
-		"type":            "desync",
-		"tag":             "desync",
-		"preset":          cfg.Preset,
-		"desync_fallback": "exit-fallback",
+		"type":   "desync",
+		"tag":    "desync",
+		"preset": cfg.Preset,
 	}
 	if cfg.Preset == "auto" {
 		desyncOutbound["auto_tune"] = true
 		desyncOutbound["adaptive"] = map[string]any{
-			"ttl":                     cfg.AdaptiveTTL,
-			"max_attempts":            cfg.AdaptiveMaxAttempts,
-			"fallback_while_learning": cfg.FallbackWhileLearning,
+			"ttl":          cfg.AdaptiveTTL,
+			"max_attempts": cfg.AdaptiveMaxAttempts,
 		}
+	}
+
+	outbounds := []map[string]any{
+		desyncOutbound,
+		fallbackOutbound,
+	}
+	finalTag := "desync"
+	if cfg.FallbackWhileLearning {
+		outbounds = append(outbounds, map[string]any{
+			"type":      "fallback",
+			"tag":       "auto-fb",
+			"outbounds": []string{"desync", "exit-fallback"},
+			"interval":  "3m",
+		})
+		finalTag = "auto-fb"
 	}
 
 	doc := map[string]any{
@@ -429,16 +442,13 @@ func buildSingboxDesyncConfig(cfg DesyncConfig, cachePath string) ([]byte, error
 				"listen_port": port,
 			},
 		},
-		"outbounds": []map[string]any{
-			desyncOutbound,
-			fallbackOutbound,
-		},
+		"outbounds": outbounds,
 		"route": map[string]any{
 			"rules": []map[string]any{
 				{"action": "sniff"},
 				{"ip_is_private": true, "action": "reject"},
 			},
-			"final": "desync",
+			"final": finalTag,
 		},
 	}
 	return json.MarshalIndent(doc, "", "  ")
@@ -1014,7 +1024,8 @@ func (a *App) applyDesyncLocked(ctx context.Context, cfg DesyncConfig) error {
 		chkCancel()
 		if chkErr != nil {
 			_ = os.Remove(tmpCfg)
-			return fmt.Errorf("ошибка конфигурации awgm-box: %s", strings.TrimSpace(string(out)))
+			cleanOut := strings.TrimSpace(ansiRe.ReplaceAllString(string(out), ""))
+			return fmt.Errorf("ошибка конфигурации awgm-box: %s", cleanOut)
 		}
 		if err := os.Rename(tmpCfg, a.desyncSingboxConfigPath()); err != nil {
 			_ = os.Remove(tmpCfg)
