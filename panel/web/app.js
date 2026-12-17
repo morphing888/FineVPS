@@ -2238,9 +2238,32 @@ function renderServerSecurity(prefix, s) {
         el("span", "sec-port-num", p.port + "/" + p.proto),
         el("span", "sec-port-proc", p.process)
       );
-      const tagCls = p.status === "extra" ? "tag off" : "tag on";
-      const tagText = p.status === "extra" ? "Сторонний" : p.label;
-      row.append(left, el("span", tagCls, tagText));
+      if (p.status === "required") {
+        row.append(left, el("span", "tag on", p.label));
+      } else {
+        const rule = p.port + "/" + p.proto;
+        const allowed = p.status === "custom";
+        const btn = el("button", "tag-btn " + (allowed ? "on" : "off"), allowed ? "Разрешён" : "Закрыть");
+        btn.type = "button";
+        btn.title = allowed ? "Нажми, чтобы убрать из разрешённых" : "Нажми, чтобы разрешить этот порт в UFW";
+        btn.onclick = () => {
+          const cur = parseExtraInput(extraInput.value);
+          const idx = cur.indexOf(rule);
+          if (idx >= 0) {
+            cur.splice(idx, 1);
+            btn.className = "tag-btn off";
+            btn.textContent = "Закрыть";
+            btn.title = "Нажми, чтобы разрешить этот порт в UFW";
+          } else {
+            cur.push(rule);
+            btn.className = "tag-btn on";
+            btn.textContent = "Разрешён";
+            btn.title = "Нажми, чтобы убрать из разрешённых";
+          }
+          extraInput.value = cur.join(", ");
+        };
+        row.append(left, btn);
+      }
       return row;
     }));
   }
