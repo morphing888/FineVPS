@@ -1379,6 +1379,7 @@ dns_conf() {
     # Адрес приложения в обоих наборах: каким путём он пойдёт, решают правила, сервер имён не перезапускается.
     for d in $YT_APP_DOMAINS; do printf 'ipset=/%s/%s,%s\n' "$d" "$YT_SET" "$YT_APP_SET"; done
     routes_dns_conf
+    if [[ -f $STATE/desync/dnsmasq.conf ]]; then printf 'conf-file=%s\n' "$STATE/desync/dnsmasq.conf"; fi
 }
 
 dns_running() {

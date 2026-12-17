@@ -108,6 +108,7 @@
       <button class="tab" data-page="users" type="button"><svg><use href="#i-users"/></svg><span>Пользователи</span></button>
       <button class="tab" data-page="youtube" type="button"><svg><use href="#i-play"/></svg><span>YouTube</span></button>
       <button class="tab" data-page="routes" type="button"><svg><use href="#i-route"/></svg><span>Маршруты</span></button>
+      <button class="tab" data-page="desync" type="button"><svg><use href="#i-globe"/></svg><span>Desync</span></button>
       <button class="tab" data-page="telegram" type="button"><svg><use href="#i-tg"/></svg><span>Telegram</span></button>
       <button class="tab" data-page="servers" type="button"><svg><use href="#i-server"/></svg><span>Серверы</span></button>
       <button class="tab" data-page="updates" type="button"><svg><use href="#i-update"/></svg><span>Обновления</span><i class="upd-dot" hidden></i></button>
@@ -394,6 +395,89 @@
       </div>
     </section>
 
+    <!-- Desync (awgm-box) -->
+    <section id="page-desync" class="page" hidden>
+      <h1>Desync (самообучение)</h1>
+      <p class="lead">Обход DPI на базе awgm-box с автоподбором стратегии по доменам. Пока стратегия обучается (или если сайт заблокирован по IP), трафик автоматически идёт через выбранный зарубежный туннель.</p>
+      <p id="desync-error" class="error" role="alert" hidden></p>
+
+      <div class="grid">
+        <section class="card col-6">
+          <div class="card-head">
+            <div>
+              <h2>Движок awgm-box</h2>
+              <p class="hint" id="desync-bin-info">Проверка статуса…</p>
+            </div>
+            <span id="desync-status-tag" class="tag off">Отключён</span>
+          </div>
+          <div class="desync-install-row">
+            <button id="btn-desync-install" class="small" type="button">Установить awgm-box</button>
+            <button id="btn-desync-reset-cache" class="small" type="button">Сбросить кэш обучения</button>
+            <span class="dim desync-cache-info" id="desync-cache-info"></span>
+          </div>
+          <p id="desync-install-msg" class="hint" hidden></p>
+
+          <form id="desync-form" class="desync-form">
+            <label class="sec-check">
+              <input type="checkbox" id="desync-enabled">
+              <span>Включить самообучающийся Desync</span>
+            </label>
+
+            <label for="desync-fallback">Зарубежный туннель (fallback пока идёт обучение)</label>
+            <select id="desync-fallback"></select>
+
+            <label class="sec-check">
+              <input type="checkbox" id="desync-fallback-learning" checked>
+              <span>Пускать трафик через fallback-туннель во время обучения</span>
+            </label>
+
+            <div class="desync-row2">
+              <div>
+                <label for="desync-preset">Режим (пресет)</label>
+                <select id="desync-preset">
+                  <option value="auto">auto (самообучение)</option>
+                  <option value="split">split</option>
+                  <option value="tlsrec">tlsrec</option>
+                  <option value="disorder">disorder</option>
+                  <option value="fake">fake</option>
+                  <option value="fake_split">fake_split</option>
+                  <option value="oob">oob</option>
+                </select>
+              </div>
+              <div>
+                <label for="desync-ttl">TTL кэша обучения</label>
+                <input id="desync-ttl" value="24h" placeholder="24h" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="desync-actions">
+              <button id="btn-desync-save" class="primary" type="submit">Сохранить и применить</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="card col-6">
+          <h2>Сервисы и свои домены / IP</h2>
+          <p class="hint">Выбери сервисы и/или впиши свои домены, IP-адреса или подсети (по одному в строке или через запятую).</p>
+
+          <div class="desync-services" id="desync-services"></div>
+
+          <label class="sec-label" for="desync-custom">Свои домены, IP или подсети</label>
+          <textarea id="desync-custom" class="desync-textarea" rows="7" placeholder="youtube.com&#10;googlevideo.com&#10;rutracker.org&#10;104.26.0.0/16&#10;1.2.3.4" spellcheck="false"></textarea>
+          <p class="dim desync-count" id="desync-custom-count"></p>
+
+          <div class="desync-probe-box">
+            <label class="sec-label" for="desync-probe-host">Быстрая проверка домена через awgm-box</label>
+            <div class="check-row">
+              <input id="desync-probe-host" placeholder="youtube.com" autocapitalize="none" autocomplete="off" spellcheck="false">
+              <button id="btn-desync-probe" type="button">Проверить</button>
+            </div>
+            <pre id="desync-probe-out" class="desync-probe-out" hidden></pre>
+          </div>
+        </section>
+      </div>
+    </section>
+
     <!-- Telegram Proxy -->
     <section id="page-telegram" class="page" hidden>
       <h1>Telegram</h1>
@@ -558,6 +642,7 @@
 
   <div id="more-sheet" class="sheet" hidden>
     <div class="sheet-box" role="dialog" aria-modal="true" aria-label="Другие разделы">
+      <button class="sheet-item" type="button" data-go="desync"><svg><use href="#i-globe"/></svg>Desync</button>
       <button class="sheet-item" type="button" data-go="telegram"><svg><use href="#i-tg"/></svg>Telegram</button>
       <button class="sheet-item" type="button" data-go="servers"><svg><use href="#i-server"/></svg>Серверы</button>
       <button class="sheet-item" type="button" data-go="updates"><svg><use href="#i-update"/></svg>Обновления<i class="upd-dot" hidden></i></button>

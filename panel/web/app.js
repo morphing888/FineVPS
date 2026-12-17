@@ -194,14 +194,14 @@ $("logout-m").onclick = logout;
 // ---------- навигация ----------
 function stopPoll() { clearTimeout(timer); timer = null; }
 function go(name) {
-  if (!["users", "traffic", "servers", "youtube", "routes", "updates", "telegram"].includes(name)) name = "traffic";
+  if (!["users", "traffic", "servers", "youtube", "routes", "desync", "updates", "telegram"].includes(name)) name = "traffic";
   page = name;
   history.replaceState(null, "", "#" + name);
   document.querySelectorAll(".tab[data-page]").forEach(t => {
     if (t.dataset.page === name) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
   });
   document.querySelectorAll(".page").forEach(p => { p.hidden = p.id !== "page-" + name; });
-  if (["servers", "updates", "telegram"].includes(name)) $("more-tab").setAttribute("aria-current", "page"); else $("more-tab").removeAttribute("aria-current");
+  if (["desync", "servers", "updates", "telegram"].includes(name)) $("more-tab").setAttribute("aria-current", "page"); else $("more-tab").removeAttribute("aria-current");
   closeSheet();
   refresh();
 }
@@ -223,6 +223,13 @@ async function refresh(force = false) {
       const d = await api("routes");
       if (page === at) renderRoutes(d);
       return; // страница не обновляется сама: на ней вводят адреса
+    }
+    else if (at === "desync") {
+      const ds = await api("desync");
+      if (page !== at) return;
+      renderDesync(ds, force);
+      if (ds.installState === "running") { timer = setTimeout(() => refresh(false), 2000); }
+      return;
     }
     else if (at === "telegram") {
       const t = await api("telegram");
@@ -2361,5 +2368,169 @@ $("btn-sec-apply").onclick = async () => {
     btn.disabled = false;
     scanBtn.disabled = false;
     btn.textContent = "Применить защиту";
+  }
+};
+
+// ---------- Desync (awgm-box) ----------
+let desyncData = null, desyncHydrated = false, desyncBusy = false;
+
+function parseDesyncCustom(val) {
+  return val.split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function renderDesync(st, forceHydrate) {
+  desyncData = st;
+  const tag = $("desync-status-tag");
+  tag.className = "tag " + (st.running ? "on" : "off");
+  tag.textContent = st.running ? "Работает" : (st.config && st.config.enabled ? "Остановлен" : "Отключён");
+
+  const binInfo = $("desync-bin-info");
+  if (st.installed) {
+    binInfo.textContent = "Установлен: " + (st.binaryVersion || "awgm-box") + " (релиз " + st.targetVersion + ")";
+    $("btn-desync-install").textContent = "Переустановить awgm-box v" + st.targetVersion;
+  } else {
+    binInfo.textContent = "Бинарник awgm-box v" + st.targetVersion + " ещё не установлен (~50 МБ)";
+    $("btn-desync-install").textContent = "Установить awgm-box v" + st.targetVersion;
+  }
+
+  const instMsg = $("desync-install-msg");
+  if (st.installState === "running") {
+    $("btn-desync-install").disabled = true;
+    instMsg.textContent = "Скачивание awgm-box и проверка SHA-256…";
+    instMsg.hidden = false;
+  } else if (st.installState === "error") {
+    $("btn-desync-install").disabled = false;
+    instMsg.textContent = "Ошибка установки: " + (st.installError || "неизвестно");
+    instMsg.hidden = false;
+  } else if (st.installState === "done") {
+    $("btn-desync-install").disabled = false;
+    instMsg.textContent = "awgm-box успешно установлен.";
+    instMsg.hidden = false;
+  } else {
+    $("btn-desync-install").disabled = false;
+    instMsg.hidden = true;
+  }
+
+  $("desync-cache-info").textContent = st.cacheSizeBytes > 0 ? "Кэш: " + bytes(st.cacheSizeBytes) : "Кэш пуст";
+  $("desync-custom-count").textContent = "Доменов: " + (st.customDomainsCount || 0) + ", IP/подсетей: " + (st.customNetsCount || 0);
+
+  const sel = $("desync-fallback");
+  const prevFallback = desyncHydrated && !forceHydrate ? sel.value : ((st.config && st.config.fallbackInterface) || "active");
+  sel.replaceChildren(...(st.tunnels || []).map(t => {
+    const o = el("option", "", t.label);
+    o.value = t.id;
+    return o;
+  }));
+  sel.value = prevFallback;
+  if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+
+  if (!desyncHydrated || forceHydrate) {
+    desyncHydrated = true;
+    const c = st.config || {};
+    $("desync-enabled").checked = !!c.enabled;
+    $("desync-fallback-learning").checked = c.fallbackWhileLearning !== false;
+    $("desync-preset").value = c.preset || "auto";
+    $("desync-ttl").value = c.adaptiveTtl || "24h";
+
+    const chosen = new Set(c.services || []);
+    const box = $("desync-services");
+    box.replaceChildren(...(st.availableServices || []).map(s => {
+      const lbl = el("label", "desync-svc-chip");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = s.id;
+      cb.checked = chosen.has(s.id);
+      lbl.append(cb, document.createTextNode(s.name));
+      return lbl;
+    }));
+
+    $("desync-custom").value = (c.customTargets || []).join("\n");
+  }
+}
+
+$("btn-desync-install").onclick = async () => {
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  try {
+    await api("desync/install", { method: "POST" });
+    toast("Загрузка awgm-box запущена");
+    refresh(false);
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  }
+};
+
+$("btn-desync-reset-cache").onclick = async () => {
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  try {
+    const r = await api("desync/reset-cache", { method: "POST" });
+    if (r.status) renderDesync(r.status, false);
+    toast("Кэш обучения сброшен");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  }
+};
+
+$("desync-form").onsubmit = async ev => {
+  ev.preventDefault();
+  if (desyncBusy) return;
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  desyncBusy = true;
+  const btn = $("btn-desync-save");
+  btn.disabled = true;
+  btn.textContent = "Применяю…";
+  try {
+    const services = Array.from(document.querySelectorAll("#desync-services input:checked")).map(i => i.value);
+    const customTargets = parseDesyncCustom($("desync-custom").value);
+    const r = await api("desync/apply", {
+      method: "POST",
+      body: {
+        enabled: $("desync-enabled").checked,
+        preset: $("desync-preset").value,
+        fallbackInterface: $("desync-fallback").value,
+        fallbackWhileLearning: $("desync-fallback-learning").checked,
+        adaptiveTtl: $("desync-ttl").value.trim() || "24h",
+        services,
+        customTargets,
+      },
+    });
+    if (r.status) renderDesync(r.status, true);
+    toast("Настройки Desync применены");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  } finally {
+    desyncBusy = false;
+    btn.disabled = false;
+    btn.textContent = "Сохранить и применить";
+  }
+};
+
+$("btn-desync-probe").onclick = async () => {
+  const host = $("desync-probe-host").value.trim();
+  const outEl = $("desync-probe-out");
+  const errEl = $("desync-error");
+  errEl.hidden = true;
+  if (!host) return;
+  const btn = $("btn-desync-probe");
+  btn.disabled = true;
+  outEl.hidden = false;
+  outEl.textContent = "Проверяю " + host + "…";
+  try {
+    const res = await api("desync/probe", {
+      method: "POST",
+      body: { target: host, preset: $("desync-preset").value },
+    });
+    outEl.textContent = JSON.stringify(res, null, 2);
+  } catch (e) {
+    outEl.hidden = true;
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  } finally {
+    btn.disabled = false;
   }
 };
