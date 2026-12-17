@@ -130,9 +130,8 @@ type App struct {
 	cliMu         sync.Mutex
 	setupMu       sync.Mutex
 	secMu         sync.Mutex
-	desyncMu            sync.Mutex
-	desyncResolveCancel context.CancelFunc
-	desyncInstall       desyncInstallJob
+	desyncMu      sync.Mutex
+	desyncInstall desyncInstallJob
 	job           setupJob
 	exitJob  setupJob
 	uplinkIf string // туннель активного сервера 2, который видел Telegram proxy
@@ -251,9 +250,9 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("POST /security/apply", a.auth(a.securityApply))
 	api.HandleFunc("GET /desync", a.auth(a.desyncGet))
 	api.HandleFunc("POST /desync/install", a.auth(a.desyncInstallStart))
+	api.HandleFunc("POST /desync/uninstall", a.auth(a.desyncUninstall))
 	api.HandleFunc("POST /desync/apply", a.auth(a.desyncApply))
 	api.HandleFunc("POST /desync/reset-cache", a.auth(a.desyncResetCache))
-	api.HandleFunc("POST /desync/probe", a.auth(a.desyncProbe))
 
 	apiPrefix := a.cfg.Base + "/api"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
