@@ -39,13 +39,14 @@ const (
 
 var (
 	desyncValidPresets = map[string]bool{
-		"auto":       true,
-		"split":      true,
-		"tlsrec":     true,
-		"disorder":   true,
-		"fake":       true,
-		"fake_split": true,
-		"oob":        true,
+		"auto":                   true,
+		"flowseal-youtube":       true,
+		"flowseal-general":       true,
+		"flowseal-simple":        true,
+		"flowseal-fake-tls-auto": true,
+		"split":                  true,
+		"tlsrec":                 true,
+		"none":                   true,
 	}
 	desyncIfaceRe  = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,15}$`)
 	desyncDomainRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$`)
@@ -133,6 +134,8 @@ type DesyncStatus struct {
 	CacheSizeBytes     int64                 `json:"cacheSizeBytes"`
 	CustomDomainsCount int                   `json:"customDomainsCount"`
 	CustomNetsCount    int                   `json:"customNetsCount"`
+	InterceptedPackets int64                 `json:"interceptedPackets"`
+	InterceptedBytes   int64                 `json:"interceptedBytes"`
 }
 
 type desyncInstallJob struct {
@@ -396,7 +399,7 @@ func buildSingboxDesyncConfig(cfg DesyncConfig, cachePath string) ([]byte, error
 	}
 
 	desyncOutbound := map[string]any{
-		"type":   "desync",
+		"type":   "desync2",
 		"tag":    "desync",
 		"preset": cfg.Preset,
 	}
@@ -405,6 +408,7 @@ func buildSingboxDesyncConfig(cfg DesyncConfig, cachePath string) ([]byte, error
 		desyncOutbound["adaptive"] = map[string]any{
 			"ttl":          cfg.AdaptiveTTL,
 			"max_attempts": cfg.AdaptiveMaxAttempts,
+			"relearn":      true,
 		}
 	}
 
@@ -571,11 +575,34 @@ func desyncServiceRunning(ctx context.Context) bool {
 	return err == nil
 }
 
+func desyncTrafficCounters(ctx context.Context) (pkts, bytesCount int64) {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "iptables", "-w", "5", "-L", "AWGC_DESYNC_IN", "-nvx").Output()
+	if err != nil {
+		return 0, 0
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, "ACCEPT") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			p, _ := strconv.ParseInt(fields[0], 10, 64)
+			b, _ := strconv.ParseInt(fields[1], 10, 64)
+			pkts += p
+			bytesCount += b
+		}
+	}
+	return pkts, bytesCount
+}
+
 func (a *App) desyncStatusSnapshot(ctx context.Context) DesyncStatus {
 	cfg := a.loadDesyncConfig()
 	installed, ver := desyncBinaryVersion(ctx)
 	running := desyncServiceRunning(ctx)
 	domains, nets, _, _ := classifyCustomTargets(cfg.CustomTargets)
+	pkts, bts := desyncTrafficCounters(ctx)
 
 	var cacheSize int64
 	if st, err := os.Stat(a.desyncCachePath()); err == nil {
@@ -603,6 +630,8 @@ func (a *App) desyncStatusSnapshot(ctx context.Context) DesyncStatus {
 		CacheSizeBytes:     cacheSize,
 		CustomDomainsCount: len(domains),
 		CustomNetsCount:    len(nets),
+		InterceptedPackets: pkts,
+		InterceptedBytes:   bts,
 	}
 }
 
@@ -1196,22 +1225,12 @@ func (a *App) desyncProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts := map[string]any{"preset": preset}
-	optsBytes, _ := json.Marshal(opts)
-	f, err := os.CreateTemp("", "awgc-desync-probe-*.json")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "не удалось создать временный файл")
-		return
-	}
-	defer os.Remove(f.Name())
-	_, _ = f.Write(optsBytes)
-	_ = f.Close()
-
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, desyncBinaryPath, "desync", "probe",
-		"--options", f.Name(),
-		"--target", target,
+	probeTarget := target + ":443"
+	cmd := exec.CommandContext(ctx, desyncBinaryPath, "desync2", "probe",
+		"--strategy", "preset="+preset,
+		"--target", probeTarget,
 		"--protocol", "tls",
 		"--timeout", "8s",
 		"--dns-server", "https://1.1.1.1/dns-query",
@@ -1219,17 +1238,20 @@ func (a *App) desyncProbe(w http.ResponseWriter, r *http.Request) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+	err := cmd.Run()
+	if len(stdout.Bytes()) > 0 {
+		var parsed any
+		if json.Unmarshal(stdout.Bytes(), &parsed) == nil {
+			writeJSON(w, parsed)
+			return
+		}
+	}
+	if err != nil {
+		msg := strings.TrimSpace(ansiRe.ReplaceAllString(stderr.String(), ""))
 		if msg == "" {
 			msg = err.Error()
 		}
 		writeErr(w, http.StatusConflict, "ошибка пробы: "+msg)
-		return
-	}
-	var parsed any
-	if json.Unmarshal(stdout.Bytes(), &parsed) == nil {
-		writeJSON(w, parsed)
 		return
 	}
 	writeJSON(w, map[string]any{"raw": strings.TrimSpace(stdout.String())})

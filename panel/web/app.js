@@ -2437,7 +2437,10 @@ function renderDesync(st, forceHydrate) {
 
   const binInfo = $("desync-bin-info");
   if (st.installed) {
-    binInfo.textContent = "awgm-box v" + st.targetVersion + " установлен";
+    const stat = st.running && st.interceptedPackets > 0
+      ? " · перехвачено " + num(st.interceptedPackets, 0) + " пак. (" + bytes(st.interceptedBytes || 0) + ")"
+      : "";
+    binInfo.textContent = "awgm-box v" + st.targetVersion + " (desync2)" + stat;
     $("btn-desync-install").textContent = "Переустановить awgm-box v" + st.targetVersion;
   } else {
     binInfo.textContent = "awgm-box v" + st.targetVersion + " скачается автоматически при включении (~50 МБ)";
