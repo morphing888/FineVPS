@@ -2223,6 +2223,9 @@ function renderServerSecurity(prefix, s) {
     const sshSafe = !s.sshPasswordAuth && s.sshRootLogin !== "yes";
     bList.push(el("span", "tag " + (sshSafe ? "on" : "off"), sshSafe ? "SSH: ключи" : "SSH: пароль"));
   }
+  if (s.extraPortsCount > 0) {
+    bList.push(el("span", "tag off", s.extraPortsCount + " стор."));
+  }
   badges.replaceChildren(...bList);
 
   if (!s.ports || !s.ports.length) {
@@ -2367,7 +2370,7 @@ $("btn-sec-apply").onclick = async () => {
     secBusy = false;
     btn.disabled = false;
     scanBtn.disabled = false;
-    btn.textContent = "Применить защиту";
+    btn.textContent = "Защитить серверы";
   }
 };
 
