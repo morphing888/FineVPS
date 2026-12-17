@@ -739,6 +739,13 @@ ufw default allow routed >/dev/null
 				fmt.Fprintf(&b, "ufw allow %s >/dev/null\n", rule)
 			}
 		}
+		// Allow traffic arriving over inter-server WireGuard tunnels (wg*), e.g. haproxy -> wg1 backends,
+		// without opening awgclients to host services.
+		b.WriteString(`
+for wgif in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^wg[0-9]+' || true); do
+  ufw allow in on "$wgif" >/dev/null
+done
+`)
 		b.WriteString("ufw --force enable >/dev/null\n")
 
 		// Server 2 awgexit.conf installs an unconditional iptables INPUT #1 ACCEPT rule for exitPort/udp.
@@ -909,7 +916,7 @@ func (a *App) securityApply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	applyCtx, applyCancel := context.WithTimeout(r.Context(), 100*time.Second)
+	applyCtx, applyCancel := context.WithTimeout(r.Context(), 240*time.Second)
 	defer applyCancel()
 
 	env := a.readCascadeEnv()
