@@ -108,7 +108,6 @@
       <button class="tab" data-page="users" type="button"><svg><use href="#i-users"/></svg><span>Пользователи</span></button>
       <button class="tab" data-page="youtube" type="button"><svg><use href="#i-play"/></svg><span>YouTube</span></button>
       <button class="tab" data-page="routes" type="button"><svg><use href="#i-route"/></svg><span>Маршруты</span></button>
-      <button class="tab" data-page="desync" type="button"><svg><use href="#i-globe"/></svg><span>Desync</span></button>
       <button class="tab" data-page="telegram" type="button"><svg><use href="#i-tg"/></svg><span>Telegram</span></button>
       <button class="tab" data-page="servers" type="button"><svg><use href="#i-server"/></svg><span>Серверы</span></button>
       <button class="tab" data-page="updates" type="button"><svg><use href="#i-update"/></svg><span>Обновления</span><i class="upd-dot" hidden></i></button>
@@ -284,78 +283,6 @@
             <button class="primary" type="submit">Сменить пароль</button>
           </form>
         </section>
-        <section class="card col-12" id="security-card">
-          <div class="sec-hero">
-            <div>
-              <h2>Безопасность</h2>
-              <p class="dim sec-lead">Закрывает лишние порты (UFW), включает Fail2ban и переводит SSH на ключи. VPN и текущий SSH не затрагиваются.</p>
-            </div>
-            <div class="sec-hero-actions">
-              <div class="pills" id="sec-target-pills" role="group" aria-label="Выбор серверов">
-                <button type="button" data-sec-target="both" aria-pressed="true">Оба</button>
-                <button type="button" data-sec-target="server1" aria-pressed="false">Сервер 1</button>
-                <button type="button" data-sec-target="server2" aria-pressed="false">Сервер 2</button>
-              </div>
-              <button id="btn-sec-apply" class="primary" type="button">Защитить серверы</button>
-            </div>
-          </div>
-
-          <div class="sec-summary-row">
-            <div class="sec-sum-item">
-              <strong>Сервер 1:</strong>
-              <div class="sec-badges" id="sec-s1-badges"><span class="dim">проверка…</span></div>
-            </div>
-            <div class="sec-sum-item">
-              <strong>Сервер 2:</strong>
-              <div class="sec-badges" id="sec-s2-badges"><span class="dim">проверка…</span></div>
-            </div>
-          </div>
-
-          <p id="sec-error" class="error" role="alert" hidden></p>
-          <ul id="sec-result" class="checks" hidden></ul>
-
-          <details class="sec-details">
-            <summary>Подробности, открытые порты и исключения</summary>
-            <div class="sec-details-body">
-              <div class="sec-opts-bar">
-                <div class="sec-opts-row">
-                  <label class="sec-check">
-                    <input type="checkbox" id="sec-opt-ufw" checked>
-                    <span>UFW (закрыть лишние порты)</span>
-                  </label>
-                  <label class="sec-check">
-                    <input type="checkbox" id="sec-opt-f2b" checked>
-                    <span>Fail2ban для SSH</span>
-                  </label>
-                  <label class="sec-check">
-                    <input type="checkbox" id="sec-opt-ssh" checked>
-                    <span>SSH только по ключам</span>
-                  </label>
-                </div>
-                <button id="btn-sec-scan" class="small" type="button">Обновить скан</button>
-              </div>
-
-              <div class="sec-grid">
-                <div class="sec-col" id="sec-s1">
-                  <h3>Сервер 1 (входной)</h3>
-                  <div class="sec-ports" id="sec-s1-ports"><span class="dim">Загрузка…</span></div>
-                  <label class="sec-label" for="sec-s1-extra">Доп. разрешённые порты (через запятую)</label>
-                  <input id="sec-s1-extra" placeholder="например, 443/tcp, 80/tcp" autocomplete="off" spellcheck="false">
-                </div>
-                <div class="sec-col" id="sec-s2">
-                  <h3>Сервер 2 (выходной)</h3>
-                  <div class="sec-ports" id="sec-s2-ports"><span class="dim">Загрузка…</span></div>
-                  <label class="sec-label" for="sec-s2-extra">Доп. разрешённые порты (через запятую)</label>
-                  <input id="sec-s2-extra" placeholder="например, 443/tcp" autocomplete="off" spellcheck="false">
-                  <label class="sec-check sec-check-sub">
-                    <input type="checkbox" id="sec-restrict-exit">
-                    <span>Порт туннеля только для IP Сервера 1</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-          </details>
-        </section>
       </div>
     </section>
 
@@ -400,68 +327,6 @@
           </form>
           <p id="route-check-error" class="error" role="alert" hidden></p>
           <ul id="route-check" class="route-check"></ul>
-        </section>
-      </div>
-    </section>
-
-    <!-- Desync (awgm-box) -->
-    <section id="page-desync" class="page" hidden>
-      <div class="desync-hero">
-        <div>
-          <h1>Desync (самообучение)</h1>
-          <p class="lead">Весь прямой трафик через Сервер 1 (TCP 80/443) автоматически проходит через самообучающийся DPI-обход awgm-box. Трафик Сервера 2 не затрагивается.</p>
-        </div>
-        <div class="desync-hero-actions">
-          <span id="desync-status-tag" class="tag off">Отключён</span>
-          <button id="btn-desync-toggle" class="primary" type="button">Включить Desync</button>
-        </div>
-      </div>
-      <p id="desync-install-msg" class="hint" hidden></p>
-      <p id="desync-error" class="error" role="alert" hidden></p>
-
-      <div class="grid">
-        <section class="card col-12 desync-main-card">
-          <div class="desync-top-row">
-            <div class="desync-fallback-wrap">
-              <label for="desync-fallback">Зарубежный сервер (резерв / fallback)</label>
-              <select id="desync-fallback"></select>
-            </div>
-            <div class="desync-mgmt-btns">
-              <button id="btn-desync-install" class="small" type="button">Установить awgm-box</button>
-              <button id="btn-desync-reset-cache" class="small" type="button">Сбросить кэш</button>
-              <button id="btn-desync-uninstall" class="small danger" type="button">Удалить awgm-box</button>
-            </div>
-          </div>
-          <div class="desync-meta">
-            <span class="dim" id="desync-bin-info">Проверка статуса…</span>
-            <span class="dim" id="desync-cache-info"></span>
-          </div>
-        </section>
-
-        <section class="card col-12">
-          <div class="card-head">
-            <div>
-              <h2>Кэш обученных стратегий</h2>
-              <p class="hint" id="desync-cache-sub">Автообновление каждые 3 сек</p>
-            </div>
-            <input id="desync-cache-filter" class="desync-filter" placeholder="Поиск по домену…" autocomplete="off" spellcheck="false">
-          </div>
-          <div class="desync-cache-wrap">
-            <table class="desync-cache-table">
-              <thead>
-                <tr>
-                  <th>Хост / домен</th>
-                  <th>Подобранная стратегия</th>
-                  <th>Статус</th>
-                  <th>Задержка</th>
-                  <th>Попытки</th>
-                </tr>
-              </thead>
-              <tbody id="desync-cache-body">
-                <tr><td colspan="5" class="dim">Кэш пуст — включи Desync и открой любой сайт.</td></tr>
-              </tbody>
-            </table>
-          </div>
         </section>
       </div>
     </section>
@@ -630,7 +495,6 @@
 
   <div id="more-sheet" class="sheet" hidden>
     <div class="sheet-box" role="dialog" aria-modal="true" aria-label="Другие разделы">
-      <button class="sheet-item" type="button" data-go="desync"><svg><use href="#i-globe"/></svg>Desync</button>
       <button class="sheet-item" type="button" data-go="telegram"><svg><use href="#i-tg"/></svg>Telegram</button>
       <button class="sheet-item" type="button" data-go="servers"><svg><use href="#i-server"/></svg>Серверы</button>
       <button class="sheet-item" type="button" data-go="updates"><svg><use href="#i-update"/></svg>Обновления<i class="upd-dot" hidden></i></button>
