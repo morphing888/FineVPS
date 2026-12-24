@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.9.10"
+VERSION="0.9.11"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -2517,6 +2517,214 @@ cmd_tools() {
     esac
 }
 
+# ---------- обслуживание серверов: перезагрузка, перезапуск каскада, обновления Ubuntu ----------
+# Цель: entry — сервер 1, число — выходной сервер с этим номером. На сервер 2 команды идут по SSH
+# с ключом каскада. Проверка и установка обновлений идут в фоне, остальное сразу.
+
+sys_info_script() { # печатает «обновлений из_них_безопасности нужна_перезагрузка»
+    if [[ -n ${AWGC_SYS_INFO:-} ]]; then printf '%s\n' "$AWGC_SYS_INFO"; return; fi
+    cat <<'EOF'
+timeout 180 apt-get update -qq >/dev/null 2>&1
+l=$(apt-get -s --with-new-pkgs upgrade 2>/dev/null | grep '^Inst ')
+n=0 s=0 r=0
+if [ -n "$l" ]; then n=$(printf '%s\n' "$l" | wc -l); s=$(printf '%s\n' "$l" | grep -ci security); fi
+[ -f /var/run/reboot-required ] && r=1
+echo "$n $s $r"
+EOF
+}
+
+sys_upgrade_script() {
+    if [[ -n ${AWGC_SYS_UPGRADE:-} ]]; then printf '%s\n' "$AWGC_SYS_UPGRADE"; return; fi
+    cat <<'EOF'
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+apt-get update -q && apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade
+EOF
+}
+
+sys_reboot_script() { # через 5 секунд, чтобы панель и SSH успели получить ответ
+    if [[ -n ${AWGC_SYS_REBOOT:-} ]]; then printf '%s\n' "$AWGC_SYS_REBOOT"; return; fi
+    printf '%s\n' 'systemd-run --quiet --on-active=5 systemctl reboot'
+}
+
+sys_exit_restart_script() {
+    if [[ -n ${AWGC_SYS_EXIT_RESTART:-} ]]; then printf '%s\n' "$AWGC_SYS_EXIT_RESTART"; return; fi
+    printf '%s\n' "systemctl restart awg-quick@$IF_EXIT && { systemctl restart awg-cascade-agent 2>/dev/null || true; }"
+}
+
+sys_target_ok() { [[ $1 == entry ]] || valid_exit_id "$1"; }
+
+sys_label() {
+    if [[ $1 == entry ]]; then printf 'Сервер 1'; else (exit_select "$1" && printf '%s' "$EXIT_LABEL"); fi
+}
+
+sys_on() { # ЦЕЛЬ СКРИПТ: выполнить скрипт bash на сервере 1 или по SSH на выходном сервере
+    if [[ $1 == entry ]]; then bash -c "$2"; return; fi
+    exit_select "$1"
+    trap on_exit EXIT
+    ssh_open_key || die "сервер «$EXIT_LABEL» не пускает по ключу SSH: проверь, что он включён"
+    local rc=0
+    ssh_run "bash -s" <<<"$2" || rc=$?
+    ssh_close
+    return "$rc"
+}
+
+sys_check_one() { # ЦЕЛЬ: узнать обновления и нужна ли перезагрузка, записать в system/info
+    local t=$1 out err f
+    mkdir -p "$STATE/system/info"
+    f=$(mktemp)
+    out=$( (sys_on "$t" "$(sys_info_script)") 2>"$f" | tail -n 1 ) || true
+    if [[ $out =~ ^[0-9]+\ [0-9]+\ [01]$ ]]; then
+        printf '%s %s|\n' "$out" "$(date +%s)" >"$STATE/system/info/$t"
+        say "$(sys_label "$t"): обновлений ${out%% *}"
+    else
+        err=$(grep . "$f" | tail -n 1 | sed 's/^ОШИБКА: //' || true)
+        printf -- '-1 0 0 %s|%s\n' "$(date +%s)" "${err:-сервер не ответил}" >"$STATE/system/info/$t"
+        warn "$(sys_label "$t"): не удалось проверить: ${err:-сервер не ответил}"
+    fi
+    rm -f "$f"
+}
+
+sys_check() {
+    local t
+    for t in entry $(exit_ids); do sys_check_one "$t"; done
+}
+
+sys_json() {
+    local d="$STATE/system" st=idle act="" tgt="" res="" first=1 t line e u s r c
+    [[ -s $d/job.state ]] && st=$(cat "$d/job.state")
+    if [[ $st == running ]] && ! sys_job_active; then st=failed; fi
+    [[ -s $d/job.action ]] && act=$(cat "$d/job.action")
+    [[ -s $d/job.target ]] && tgt=$(cat "$d/job.target")
+    [[ -s $d/job.result ]] && res=$(cat "$d/job.result")
+    printf '{"job":{"state":"%s","action":"%s","target":"%s","result":"%s"},"servers":[' \
+        "$st" "$(json_str "$act")" "$(json_str "$tgt")" "$(json_str "$res")"
+    for t in entry $(exit_ids); do
+        u=-1 s=0 r=0 c=0 e=""
+        if [[ -s $d/info/$t ]]; then
+            IFS='|' read -r line e <"$d/info/$t"
+            read -r u s r c <<<"$line"
+        fi
+        local active=false reboot=false
+        if [[ $t != entry && $((10#$t)) == "${ACTIVE_EXIT:-0}" ]]; then active=true; fi
+        if [[ $r == 1 ]]; then reboot=true; fi
+        (( first )) || printf ','
+        first=0
+        printf '{"target":"%s","label":"%s","active":%s,"updates":%d,"security":%d,"reboot":%s,"checked":%d,"error":"%s"}' \
+            "$t" "$(json_str "$(sys_label "$t")")" "$active" "${u:--1}" "${s:-0}" "$reboot" "${c:-0}" "$(json_str "$e")"
+    done
+    printf ']}\n'
+}
+
+sys_job_active() {
+    if [[ $NO_SYSTEMD == 1 ]]; then pgrep -f 'system (check|upgrade) .*--run' >/dev/null 2>&1; else systemctl is-active --quiet awg-cascade-sys.service; fi
+}
+
+sys_job_start() { # ДЕЙСТВИЕ ЦЕЛЬ: проверка или установка обновлений в фоне
+    local d="$STATE/system"
+    if sys_job_active || tools_job_active || yt_auto_active || yt_test_active; then
+        die "сейчас идёт обновление или подбор способа, подожди"
+    fi
+    mkdir -p "$d"
+    printf 'running\n' >"$d/job.state"
+    printf '%s\n' "$1" >"$d/job.action"
+    printf '%s\n' "$2" >"$d/job.target"
+    : >"$d/job.result"
+    : >"$d/job.log"
+    if [[ $NO_SYSTEMD == 1 ]]; then
+        setsid "$BIN" system "$1" "$2" --run >>"$d/job.log" 2>&1 </dev/null &
+    else
+        systemctl reset-failed awg-cascade-sys.service >/dev/null 2>&1 || true
+        systemd-run --quiet --unit=awg-cascade-sys --collect \
+            /bin/bash -c 'exec "$0" system "$1" "$2" --run >>"$3" 2>&1 </dev/null' "$BIN" "$1" "$2" "$d/job.log"
+    fi
+    say "Запущено. Журнал: $d/job.log"
+}
+
+sys_job_run() { # ДЕЙСТВИЕ ЦЕЛЬ
+    local d="$STATE/system"
+    mkdir -p "$d"
+    printf 'running\n' >"$d/job.state"
+    trap 'if [[ $(cat "$STATE/system/job.state" 2>/dev/null) == running ]]; then printf "failed\n" >"$STATE/system/job.state"; fi' EXIT
+    case $1 in
+        check) sys_check ;;
+        upgrade)
+            say "Устанавливаю обновления Ubuntu: $(sys_label "$2")"
+            if ( sys_on "$2" "$(sys_upgrade_script)" ); then
+                printf 'ok\n' >"$d/job.result"
+            else
+                printf 'Обновления на «%s» установились не полностью. Подробности в журнале.\n' "$(sys_label "$2")" >"$d/job.result"
+            fi
+            sys_check_one "$2"
+            ;;
+    esac
+    printf 'done\n' >"$d/job.state"
+}
+
+sys_reboot() {
+    local t=$1 label
+    label=$(sys_label "$t")
+    ( sys_on "$t" "$(sys_reboot_script)" ) || die "не удалось перезагрузить «$label»"
+    if [[ -s $STATE/system/info/$t ]]; then # перезагрузка, которой ждала Ubuntu, сделана
+        sed -i 's/^\([-0-9]* [0-9]*\) 1 /\1 0 /' "$STATE/system/info/$t"
+    fi
+    if [[ $t != entry ]]; then exit_event "Сервер «$label» перезагружается по команде из панели"; fi
+    ok "«$label» перезагрузится через 5 секунд"
+}
+
+sys_restart() {
+    local t=$1 id
+    if [[ $t != entry ]]; then
+        ( sys_on "$t" "$(sys_exit_restart_script)" ) || die "не удалось перезапустить туннель на «$(sys_label "$t")»"
+        ok "туннель на «$(sys_label "$t")» перезапущен"
+        return
+    fi
+    tunnel_restart "$IF_CLIENTS"
+    for id in $(exit_ids); do
+        exit_vars "$id"
+        if ip link show "$IF_UPLINK" >/dev/null 2>&1; then tunnel_restart "$IF_UPLINK"; fi
+    done
+    if [[ -n $ACTIVE_EXIT ]]; then exit_vars "$ACTIVE_EXIT"; fi
+    if [[ $NO_SYSTEMD != 1 ]]; then
+        for id in awg-cascade-dns awg-cascade-nfqws awg-cascade-proxy; do
+            if systemctl is-active --quiet "$id"; then systemctl restart "$id"; fi
+        done
+    fi
+    routing_lock
+    apply_all
+    exec 9>&-
+    if [[ -n $ACTIVE_EXIT ]] && ! wait_handshake; then warn "рукопожатия с сервером 2 пока нет"; fi
+    ok "каскад на сервере 1 перезапущен"
+}
+
+cmd_system() {
+    need_root; need_entry
+    local sub=${1:-json} t=${2:-}
+    [[ $# -gt 0 ]] && shift
+    case $sub in
+        json) sys_json ;;
+        check)
+            if [[ ${2:-} == --run ]]; then sys_job_run check all; return; fi
+            if [[ ${1:-} == --start ]]; then sys_job_start check all; return; fi
+            sys_check
+            ;;
+        upgrade|reboot|restart)
+            sys_target_ok "$t" || die "укажи сервер: entry (сервер 1) или номер выходного сервера"
+            if [[ $t != entry ]]; then ( exit_select "$t" ) || exit 1; fi
+            case $sub in
+                reboot)  sys_reboot "$t" ;;
+                restart) sys_restart "$t" ;;
+                upgrade)
+                    if [[ ${2:-} == --run ]]; then sys_job_run upgrade "$t"; return; fi
+                    if [[ ${2:-} == --start ]]; then sys_job_start upgrade "$t"; return; fi
+                    sys_on "$t" "$(sys_upgrade_script)"
+                    sys_check_one "$t"
+                    ;;
+            esac
+            ;;
+        *) die "команды: system json | check | upgrade ЦЕЛЬ | reboot ЦЕЛЬ | restart ЦЕЛЬ (ЦЕЛЬ: entry или номер сервера 2)" ;;
+    esac
+}
+
 # ---------- прокси Telegram (MTProto + Web/CDN) ----------
 
 cmd_telegram() {
@@ -3895,6 +4103,10 @@ awg-cascade $VERSION: каскад AmneziaWG на двух серверах
   route check АДРЕС       узнать, через какой сервер идёт адрес
   tools check             узнать на GitHub последние версии zapret2, tpws, ByeDPI и wgcf
   tools update [ИМЯ|all]  обновить программы обхода; если способ стал работать хуже, вернуть прежнюю
+  system check            узнать, сколько обновлений Ubuntu ждёт на серверах и нужна ли перезагрузка
+  system upgrade ЦЕЛЬ     установить обновления Ubuntu (ЦЕЛЬ: entry — сервер 1, или номер сервера 2)
+  system reboot ЦЕЛЬ      перезагрузить сервер
+  system restart ЦЕЛЬ     перезапустить туннели и службы каскада без перезагрузки сервера
   exit list               выходные серверы (серверы 2) и их состояние
   exit add IP [--ssh-port P] [--name НАЗВАНИЕ]
                           добавить выходной сервер, пароль root спросит ssh
@@ -3937,6 +4149,7 @@ main() {
         agent-install)  cmd_agent_install "$@" ;;
         exit)       cmd_exit "$@" ;;
         tools)      cmd_tools "$@" ;;
+        system)     cmd_system "$@" ;;
         setup-agent)    cmd_setup_agent ;;
         agent-firewall) cmd_agent_firewall ;;
         list)       cmd_list ;;

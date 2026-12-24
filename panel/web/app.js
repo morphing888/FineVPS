@@ -250,6 +250,11 @@ async function refresh(force = false) {
         const x = await api("exits");
         if (page !== at) return;
         renderServers(d, x);
+        let sd = null;
+        try { sd = await api("system"); } catch (_) { /* сведения об обслуживании не обязательны для страницы */ }
+        if (page !== at) return;
+        if (sd) renderSystem(sd);
+        if (sd && sd.job.state === "running") { timer = setTimeout(refresh, 2000); return; }
       }
     }
   } catch (_) {
@@ -1508,6 +1513,97 @@ function renderServers(d, x) {
     ? "Связь с " + (d.uplink.label ? "сервером " + name : "сервером 2") + " есть, последнее рукопожатие " + ago(d.uplink.handshakeAge) + "."
     : "Связи с " + (d.uplink.label ? "сервером " + name : "сервером 2") + " нет. Нажми «Переподключить» и проверь, включён ли сервер.";
 }
+
+// ---------- обслуживание серверов ----------
+let sysData = null;
+const sysDate = t => new Date(t * 1000).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+function renderSystem(sd) {
+  sysData = sd;
+  const running = sd.job.state === "running";
+  $("sys-list").replaceChildren(...sd.servers.map(sv => {
+    const row = el("div", "exit");
+    const info = el("div"), title = el("div", "exit-title");
+    title.append(document.createTextNode(sv.label));
+    if (sv.active) title.append(el("span", "tag brand", "Через него идёт трафик"));
+    if (sv.reboot) title.append(el("span", "tag warn", "Нужна перезагрузка"));
+    if (sv.updates > 0) title.append(el("span", "tag warn", "Обновлений: " + sv.updates + (sv.security ? ", из них безопасности: " + sv.security : "")));
+    else if (sv.updates === 0) title.append(el("span", "tag on", "Обновлений нет"));
+    const sub = [];
+    if (sv.error) sub.push("не удалось проверить: " + sv.error);
+    sub.push(sv.checked ? "проверено " + sysDate(sv.checked) : "ещё не проверялось");
+    info.append(title, el("div", "exit-sub", sub.join(" · ")));
+    const act = el("div", "actions");
+    if (sv.updates > 0) {
+      const up = btn("Установить обновления", () => sysUpgrade(sv));
+      up.disabled = running;
+      act.append(up);
+    }
+    const rs = btn("Перезапустить каскад", () => sysRestart(sv)), rb = btn("Перезагрузить", () => sysReboot(sv));
+    rs.disabled = rb.disabled = running;
+    rb.classList.add("danger");
+    act.append(rs, rb);
+    row.append(info, act);
+    return row;
+  }));
+  $("btn-sys-check").disabled = running;
+  const msg = $("sys-msg"), who = (sd.servers.find(v => v.target === sd.job.target) || {}).label || "";
+  msg.hidden = sd.job.state === "idle";
+  if (running) {
+    msg.className = "upd-msg";
+    msg.textContent = sd.job.action === "upgrade" ? "Устанавливаю обновления: " + who + "…" : "Проверяю обновления на серверах…";
+  } else if (sd.job.state === "done" && sd.job.action === "upgrade") {
+    msg.className = "upd-msg " + (sd.job.result === "ok" ? "ok" : "bad");
+    msg.textContent = sd.job.result === "ok" ? "Обновления на «" + who + "» установлены." : sd.job.result;
+  } else if (sd.job.state === "done") {
+    msg.className = "upd-msg ok";
+    msg.textContent = "Проверено.";
+  } else if (sd.job.state === "failed") {
+    msg.className = "upd-msg bad";
+    msg.textContent = "Прервалось. Подробности в журнале ниже.";
+  }
+  const log = sd.log || [];
+  $("sys-log").hidden = !log.length || sd.job.state === "idle";
+  $("sys-log").textContent = log.join("\n");
+  $("sys-log").scrollTop = $("sys-log").scrollHeight;
+}
+async function sysDo(path, target, okText) {
+  $("sys-error").hidden = true;
+  try { await api("system/" + path, { method: "POST", body: { target } }); toast(okText); }
+  catch (e) { $("sys-error").textContent = e.message; $("sys-error").hidden = false; }
+  refresh();
+}
+function sysTrafficNote(sv) {
+  if (sv.target === "entry") return "Все устройства потеряют связь";
+  if (!sv.active) return "Трафик через этот сервер сейчас не идёт, устройства ничего не заметят.";
+  const x = exitsData;
+  return x && x.auto && x.items.length > 1
+    ? "Через этот сервер сейчас идёт зарубежный трафик. Автопереключение переведёт его на другой сервер, а потом вернёт."
+    : "Через этот сервер сейчас идёт зарубежный трафик: зарубежные сайты на устройствах пропадут";
+}
+async function sysReboot(sv) {
+  const note = sysTrafficNote(sv);
+  const text = sv.target === "entry"
+    ? note + " на 1–2 минуты. Панель тоже станет недоступна и откроется сама, когда сервер поднимется."
+    : (sv.active && !note.includes("Автопереключение") ? note + " на 1–2 минуты." : note);
+  if (!await confirmBox("Перезагрузить «" + sv.label + "»?", text, "Перезагрузить")) return;
+  sysDo("reboot", sv.target, sv.target === "entry"
+    ? "Сервер 1 перезагружается. Панель откроется сама через 1–2 минуты"
+    : "«" + sv.label + "» перезагружается");
+}
+async function sysRestart(sv) {
+  const text = sv.target === "entry"
+    ? "Туннели, сервер имён и программа обхода на сервере 1 перезапустятся, а правила применятся заново. Связь у всех устройств пропадёт на несколько секунд. Сам сервер не перезагружается."
+    : "Туннель каскада на этом сервере перезапустится. " + (sv.active ? "Зарубежные сайты на устройствах пропадут на несколько секунд." : "Трафик через него сейчас не идёт, устройства ничего не заметят.");
+  if (!await confirmBox("Перезапустить каскад на «" + sv.label + "»?", text, "Перезапустить")) return;
+  toast("Перезапускаю…");
+  sysDo("restart", sv.target, "Каскад на «" + sv.label + "» перезапущен");
+}
+async function sysUpgrade(sv) {
+  const text = "Займёт несколько минут. Связь обычно не прерывается, иногда службы перезапускаются на секунды. Если обновится ядро, понадобится перезагрузка: панель покажет метку «Нужна перезагрузка».";
+  if (!await confirmBox("Установить обновления Ubuntu на «" + sv.label + "» (" + sv.updates + ")?", text, "Установить")) return;
+  sysDo("upgrade", sv.target, "Установка обновлений запущена");
+}
+$("btn-sys-check").onclick = () => sysDo("check", "entry", "Проверка запущена");
 
 // ---------- выходные серверы ----------
 let exitsData = null, xaddTimer = null;
