@@ -315,7 +315,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   });
 
   await pg.click('.tab[data-page="servers"]');
-  const exitRow = name => pg.locator(".exit", { has: pg.locator(".exit-title", { hasText: name }) });
+  const exitRow = name => pg.locator("#exits .exit", { has: pg.locator(".exit-title", { hasText: name }) });
   await t("видны сервер 1 и оба выходных сервера", async () => {
     await pg.waitForFunction(() => document.querySelectorAll("#exits .exit").length === 2 && /Память/.test(document.getElementById("exits").textContent));
     assert.match(await pg.textContent("#host-1"), /Память/);
@@ -326,6 +326,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     assert.match(await exitRow("198.18.3.2").textContent(), /Через него идёт трафик/);
     assert.match(await exitRow("Финляндия").textContent(), /На связи/);
     assert.ok(await exitRow("Финляндия").getByRole("button", { name: "Переключить на него" }).isVisible());
+  });
+  await t("обслуживание серверов: все серверы и подтверждение перезагрузки", async () => {
+    await pg.waitForFunction(() => document.querySelectorAll("#sys-list .exit").length === 3);
+    const rows = await pg.locator("#sys-list .exit-title").allTextContents();
+    assert.match(rows[0], /^Сервер 1/);
+    const r1 = pg.locator("#sys-list .exit").first();
+    assert.match(await r1.textContent(), /ещё не проверялось|проверено/);
+    await r1.getByRole("button", { name: "Перезагрузить" }).click();
+    await pg.waitForSelector("#confirm-dialog[open]");
+    assert.match(await pg.textContent("#confirm-text"), /Все устройства потеряют связь на 1–2 минуты/);
+    await pg.click("#confirm-no");
+    assert.ok(await r1.getByRole("button", { name: "Перезапустить каскад" }).isEnabled());
   });
   await t("проверка каскада из панели", async () => {
     await pg.click("#btn-check");

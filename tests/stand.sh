@@ -291,6 +291,7 @@ client_down
 . "$HERE/youtube-stand.inc"
 . "$HERE/routes-stand.inc"
 . "$HERE/exits-stand.inc"
+. "$HERE/system-stand.inc"
 . "$HERE/tools-stand.inc"
 
 echo "--- пустой список ---"

@@ -348,3 +348,19 @@ func TestBadRange(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestSystemActionValidation(t *testing.T) {
+	_, h := testApp(t)
+	ck := login(t, h)
+	for _, b := range []string{``, `{}`, `{"target":"x"}`, `{"target":"entry;id"}`, `{"target":"123"}`, `{"target":"../1"}`} {
+		if c := do(h, "POST", "/secret/api/system/reboot", b, xhr, ck).Code; c != 400 {
+			t.Fatalf("%q: %d", b, c)
+		}
+	}
+	if c := do(h, "POST", "/secret/api/system/format", `{"target":"entry"}`, xhr, ck).Code; c != 404 {
+		t.Fatal(c)
+	}
+	if c := do(h, "POST", "/secret/api/system/reboot", `{"target":"entry"}`, nil, ck).Code; c != 403 {
+		t.Fatal(c)
+	}
+}

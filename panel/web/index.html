@@ -272,6 +272,21 @@
           </div>
           <ul id="check-result" class="checks" hidden></ul>
         </section>
+        <section class="card col-12" id="sys-card">
+          <div class="card-head">
+            <div>
+              <h2>Обслуживание серверов</h2>
+              <p class="hint">Перезагрузка, перезапуск каскада и обновления Ubuntu на всех серверах. Раз в сутки панель проверяет, сколько обновлений ждёт и нужна ли перезагрузка.</p>
+            </div>
+            <div class="buttons head-buttons">
+              <button id="btn-sys-check" class="small" type="button">Проверить обновления</button>
+            </div>
+          </div>
+          <div id="sys-list" class="exits"></div>
+          <p id="sys-msg" class="upd-msg" hidden></p>
+          <p id="sys-error" class="error" role="alert" hidden></p>
+          <pre id="sys-log" class="run-log" tabindex="0" hidden></pre>
+        </section>
         <section class="card col-6">
           <h2>Пароль панели</h2>
           <form id="pass-form" class="pass">
