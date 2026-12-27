@@ -194,14 +194,14 @@ $("logout-m").onclick = logout;
 // ---------- навигация ----------
 function stopPoll() { clearTimeout(timer); timer = null; }
 function go(name) {
-  if (!["users", "traffic", "servers", "youtube", "routes", "updates", "telegram"].includes(name)) name = "traffic";
+  if (!["users", "traffic", "servers", "youtube", "routes", "routers", "updates", "telegram"].includes(name)) name = "traffic";
   page = name;
   history.replaceState(null, "", "#" + name);
   document.querySelectorAll(".tab[data-page]").forEach(t => {
     if (t.dataset.page === name) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
   });
   document.querySelectorAll(".page").forEach(p => { p.hidden = p.id !== "page-" + name; });
-  if (["servers", "updates", "telegram"].includes(name)) $("more-tab").setAttribute("aria-current", "page"); else $("more-tab").removeAttribute("aria-current");
+  if (["servers", "updates", "telegram", "routers"].includes(name)) $("more-tab").setAttribute("aria-current", "page"); else $("more-tab").removeAttribute("aria-current");
   closeSheet();
   refresh();
 }
@@ -223,6 +223,13 @@ async function refresh(force = false) {
       const d = await api("routes");
       if (page === at) renderRoutes(d);
       return; // страница не обновляется сама: на ней вводят адреса
+    }
+    else if (at === "routers") {
+      const d = await api("routers");
+      if (page !== at) return;
+      renderRouters(d);
+      timer = setTimeout(refresh, d.routers.some(x => x.busy) ? 2000 : 15000);
+      return;
     }
     else if (at === "telegram") {
       const t = await api("telegram");
@@ -277,6 +284,155 @@ $("more-tab").onclick = () => {
 $("more-sheet").onclick = ev => { if (ev.target === ev.currentTarget) closeSheet(); };
 document.addEventListener("keydown", ev => { if (ev.key === "Escape" && !$("more-sheet").hidden) { closeSheet(); $("more-tab").focus(); } });
 document.querySelectorAll("[data-go]").forEach(b => { b.onclick = () => go(b.dataset.go); });
+
+// ---------- роутеры Keenetic ----------
+let routersData = null, routerEdit = null, routerMode = "all", routerLists = null;
+const ROUTER_MODES = {
+  all: ["Всё через каскад, кроме выбранного", "Основное подключение роутера — каскад. Отмеченное пойдёт напрямую через провайдера, например сайты, которые не пускают VPN."],
+  only: ["Через каскад только выбранное", "Основное подключение роутера — провайдер. Через каскад пойдёт только отмеченное. В Keenetic подключение провайдера должно стоять первым в «Приоритетах подключений»."],
+};
+const routerList = x => x.mode === "only" ? x.via : x.direct;
+function svcTitle(id) {
+  const s = routersData && routersData.services.find(v => v.id === id);
+  return s ? s.name : id;
+}
+function ifTitle(st, id) {
+  const f = (st.ifaces || []).find(i => i.id === id);
+  return f && f.name && f.name !== id ? f.name + " (" + id + ")" : id;
+}
+function routerWhat(x) {
+  const l = routerList(x);
+  const parts = l.services.map(svcTitle).concat(l.custom);
+  if (!parts.length) return x.mode === "only" ? "Через каскад пока ничего не выбрано" : "Исключений нет: всё идёт через каскад";
+  return (x.mode === "only" ? "Через каскад: " : "Напрямую через провайдера: ") + parts.join(", ");
+}
+function renderRouters(d) {
+  routersData = d;
+  const box = $("routers-list");
+  if (!d.routers.length) {
+    box.replaceChildren(el("p", "empty", "Роутеров пока нет. Подготовь роутер по шагам ниже и добавь его."));
+    return;
+  }
+  box.replaceChildren(...d.routers.map(x => {
+    const st = x.status || {};
+    const row = el("div", "router");
+    const info = el("div");
+    const title = el("div", "router-title", x.name);
+    if (x.busy) title.append(el("span", "tag brand", "Настраиваю"));
+    else if (!st.checked) title.append(el("span", "tag", "Ещё не проверен"));
+    else if (st.ok) title.append(el("span", "tag on", "Настроен"));
+    else title.append(el("span", "tag off", "Ошибка"));
+    const sub = [x.user + (x.host ? " · " + x.host : ""), st.model || "", st.version ? "KeeneticOS " + st.version : "", st.checked ? "проверен " + when(st.checked) : ""].filter(Boolean).join(" · ");
+    info.append(title, el("div", "router-sub", sub), el("div", "router-sub", ROUTER_MODES[x.mode][0]), el("div", "router-what", routerWhat(x)));
+    if (st.ok) {
+      const c = [st.domainsCount ? count(st.domainsCount, "сайт", "сайта", "сайтов") : "", st.nets ? count(st.nets, "сеть", "сети", "сетей") : ""].filter(Boolean).join(" и ");
+      if (c) info.append(el("div", "router-sub", "В роутере: " + c + " → " + (x.mode === "only" ? "каскад" : "провайдер, " + ifTitle(st, st.isp))));
+    }
+    if (st.error) info.append(el("p", "router-msg bad", st.error));
+    (st.warn || []).forEach(w => info.append(el("p", "router-msg warn", w)));
+    const acts = el("div", "actions");
+    acts.append(btn("Применить сейчас", () => routerSync(x)), btn("Изменить", async () => openRouter(x)), btn("Удалить", () => routerDelete(x)));
+    row.append(info, acts);
+    return row;
+  }));
+}
+function readRouterForm() {
+  if (!routerLists) return;
+  const services = [...$("router-services").querySelectorAll("input:checked")].map(i => i.value);
+  const custom = $("router-custom").value.split(/[\n,;]+/).map(v => v.trim()).filter(Boolean);
+  routerLists[routerMode] = { services, custom };
+}
+function setRouterMode(m) {
+  readRouterForm();
+  routerMode = m;
+  document.querySelectorAll("[data-router-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.routerMode === m)));
+  $("router-mode-hint").textContent = ROUTER_MODES[m][1];
+  const l = routerLists[m];
+  $("router-services").replaceChildren(...routersData.services.map(s => {
+    const lab = el("label");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.value = s.id;
+    cb.checked = l.services.includes(s.id);
+    lab.append(cb, document.createTextNode(s.name));
+    return lab;
+  }));
+  $("router-custom").value = l.custom.join("\n");
+}
+document.querySelectorAll("[data-router-mode]").forEach(b => { b.onclick = () => setRouterMode(b.dataset.routerMode); });
+function openRouter(x) {
+  if (!routersData) return;
+  routerEdit = x || null;
+  const d = routersData;
+  if (!d.users.length) { toast("Сначала создай для роутера пользователя каскада в разделе «Пользователи»"); return; }
+  $("router-title").textContent = x ? "Роутер «" + x.name + "»" : "Новый роутер";
+  $("router-name").value = x ? x.name : "";
+  const taken = d.routers.filter(r => !x || r.id !== x.id).map(r => r.user);
+  const free = d.users.find(u => !taken.includes(u.name));
+  $("router-user").replaceChildren(...d.users.map(u => {
+    const o = el("option", "", u.name + (u.ip ? " · " + u.ip : "") + (taken.includes(u.name) ? " · уже занят" : ""));
+    o.value = u.name;
+    o.disabled = taken.includes(u.name);
+    return o;
+  }));
+  $("router-user").value = x ? x.user : (free ? free.name : "");
+  $("router-login").value = x ? x.login : "";
+  $("router-pass").value = "";
+  $("router-pass").required = !x;
+  $("router-pass").placeholder = x ? "Не менять" : "";
+  const st = (x && x.status) || {};
+  const isp = [["", "Выбрать автоматически" + (st.isp && !(x && x.isp) ? ": " + ifTitle(st, st.isp) : "")]];
+  (st.ifaces || []).forEach(i => isp.push([i.id, ifTitle(st, i.id)]));
+  if (x && x.isp && !isp.some(i => i[0] === x.isp)) isp.push([x.isp, x.isp]);
+  $("router-isp").replaceChildren(...isp.map(([v, t]) => { const o = el("option", "", t); o.value = v; return o; }));
+  $("router-isp").value = x ? x.isp : "";
+  const copy = l => ({ services: [...(l ? l.services : [])], custom: [...(l ? l.custom : [])] });
+  routerLists = { all: copy(x && x.direct), only: copy(x && x.via) };
+  routerMode = x ? x.mode : "all";
+  setRouterMode(routerMode);
+  $("router-error").hidden = true;
+  $("router-dialog").showModal();
+}
+$("btn-router-add").onclick = () => openRouter(null);
+$("router-cancel").onclick = () => $("router-dialog").close();
+$("router-form").onsubmit = async ev => {
+  ev.preventDefault();
+  readRouterForm();
+  const body = {
+    id: routerEdit ? routerEdit.id : "", name: $("router-name").value, user: $("router-user").value,
+    login: $("router-login").value.trim(), password: $("router-pass").value, mode: routerMode, isp: $("router-isp").value,
+    direct: routerLists.all, via: routerLists.only,
+  };
+  const sb = $("router-form").querySelector("button[type=submit]");
+  sb.disabled = true;
+  try {
+    await api("routers", { method: "POST", body });
+    $("router-dialog").close();
+    toast("Сохранено. Настраиваю роутер «" + body.name.trim() + "»");
+    refresh();
+  } catch (e) {
+    $("router-error").textContent = e.message;
+    $("router-error").hidden = false;
+  }
+  sb.disabled = false;
+};
+async function routerSync(x) {
+  await api("routers/" + x.id + "/sync", { method: "POST" });
+  toast("Настраиваю роутер «" + x.name + "»");
+  refresh();
+}
+async function routerDelete(x) {
+  if (!await confirmBox("Удалить роутер «" + x.name + "»?", "Панель уберёт из роутера свои маршруты и забудет его. То, что ты настроил в роутере вручную, останется.", "Удалить")) return;
+  try {
+    await api("routers/" + x.id, { method: "DELETE" });
+    toast("Роутер «" + x.name + "» удалён, его маршруты убраны");
+  } catch (e) {
+    if (!await confirmBox("Не получилось убрать маршруты", e.message + ". Забыть роутер без уборки? Маршруты панели останутся в нём, их можно удалить в Keenetic вручную.", "Забыть")) return;
+    await api("routers/" + x.id + "?keep=1", { method: "DELETE" });
+    toast("Роутер «" + x.name + "» забыт");
+  }
+  refresh();
+}
 
 // ---------- маршруты ----------
 const TARGETS = [["auto", "Как обычно"], ["1", "Сервер 1"], ["2", "Сервер 2"]];

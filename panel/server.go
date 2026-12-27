@@ -133,6 +133,9 @@ type App struct {
 	exitJob  setupJob
 	uplinkIf string // туннель активного сервера 2, который видел Telegram proxy
 	tg       *tgproxy.Service
+
+	routersOnce sync.Once
+	rstore      *routerStore
 }
 
 func NewApp(cfg Config, col *Collector) (*App, error) {
@@ -240,6 +243,10 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("POST /routes/rule/delete", a.auth(a.routeDel))
 	api.HandleFunc("POST /routes/update", a.auth(a.routeUpdate))
 	api.HandleFunc("POST /routes/check", a.auth(a.routeCheck))
+	api.HandleFunc("GET /routers", a.auth(a.routersGet))
+	api.HandleFunc("POST /routers", a.auth(a.routerSave))
+	api.HandleFunc("POST /routers/{id}/sync", a.auth(a.routerSync))
+	api.HandleFunc("DELETE /routers/{id}", a.auth(a.routerDelete))
 	api.HandleFunc("GET /telegram", a.auth(a.telegramGet))
 	api.HandleFunc("GET /telegram/qr.svg", a.auth(a.telegramQR))
 	api.HandleFunc("POST /telegram/apply", a.auth(a.telegramApply))

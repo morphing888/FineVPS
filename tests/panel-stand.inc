@@ -52,13 +52,20 @@ case \$1 in
   auto-web) d="$AWGC_STATE/youtube"; printf 'done\\n' >"\$d/auto.state"; printf 'found\\n' >"\$d/auto.result"
             printf 't2\\n' >"\$d/auto.best"; printf 'Разрезание на TLS-записи\\n' >"\$d/auto.best_name"; printf '0\\n' >"\$d/auto.best_apps"
             printf 't2|tpws|Разрезание на TLS-записи|web|120\\np1|zapret2|Разрезание пакета|fail|0\\n' >"\$d/auto.items"; printf '2|2||\\n' >"\$d/auto.progress" ;;
+  keen-state) cat "$W/keen.json" ;;
   panel-restart) pkill -f "$E2E_BIN serve"; sleep 1; ip netns exec entry "$E2E_BIN" serve --state "$AWGC_STATE" --port "$PANEL_PORT" --base "/$PANEL_PATH" --host "$ENTRY_WAN" --cli "$BIN" --agent "10.87.2.1:8711" >/dev/null 2>&1 & ;;
 esac
 CTL
 chmod +x "$W/ctl.sh"
+# Роутер Keenetic за пользователем andrey: имитация его интерфейса управления на адресе в туннеле.
+in_ns client python3 -I "$HERE/keenetic-stub.py" 10.87.1.2 80 "$W/keen.json" panel s3cret-pass >"$W/keen.log" 2>&1 &
+KEEN_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ $(ip netns exec entry curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://10.87.1.2/auth) == 401 ]] && break; sleep 1; done
+t "имитация Keenetic видна с сервера 1 по туннелю" bash -c "ip netns exec entry curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://10.87.1.2/auth | grep -qx 401"
+[[ $(ip netns exec entry curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://10.87.1.2/auth) == 401 ]] || { cat "$W/keen.log"; ip netns exec client ss -ltnp; }
 in_ns inet env PANEL_URL="$URL" PANEL_TOKEN="$TOKEN" PANEL_PASS="$PASSW" CTL="$W/ctl.sh" SHOTS="$E2E_SHOTS" NODE_PATH="$(npm root -g 2>/dev/null)" node "$HERE/e2e.js"
 rc=$?
-kill $LOAD_PID 2>/dev/null
+kill $LOAD_PID $KEEN_PID 2>/dev/null
 pkill -f "$E2E_BIN" 2>/dev/null
 client_down
 t "сценарии в браузере" test $rc -eq 0
