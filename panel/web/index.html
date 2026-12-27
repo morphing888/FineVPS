@@ -24,6 +24,7 @@
   <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2.5"/><rect x="3" y="13" width="18" height="7" rx="2.5"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
   <symbol id="i-update" viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-13.7 5.6M4 12a8 8 0 0 1 13.7-5.6"/><path d="M18 2.5v4.2h-4.2M6 21.5v-4.2h4.2"/></symbol>
   <symbol id="i-route" viewBox="0 0 24 24"><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="5.5" r="2.5"/><path d="M8 18.5h7a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h7"/></symbol>
+  <symbol id="i-router" viewBox="0 0 24 24"><rect x="2.5" y="13" width="19" height="7" rx="2.5"/><path d="M6.5 16.5h.01M10 16.5h.01M8 13l-2-5M16 13l2-5M9.5 6.5a4 4 0 0 1 5 0M7.5 4a7 7 0 0 1 9 0"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></symbol>
   <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M15 8l4 4-4 4M19 12H9"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
@@ -108,6 +109,7 @@
       <button class="tab" data-page="users" type="button"><svg><use href="#i-users"/></svg><span>Пользователи</span></button>
       <button class="tab" data-page="youtube" type="button"><svg><use href="#i-play"/></svg><span>YouTube</span></button>
       <button class="tab" data-page="routes" type="button"><svg><use href="#i-route"/></svg><span>Маршруты</span></button>
+      <button class="tab" data-page="routers" type="button"><svg><use href="#i-router"/></svg><span>Роутеры</span></button>
       <button class="tab" data-page="telegram" type="button"><svg><use href="#i-tg"/></svg><span>Telegram</span></button>
       <button class="tab" data-page="servers" type="button"><svg><use href="#i-server"/></svg><span>Серверы</span></button>
       <button class="tab" data-page="updates" type="button"><svg><use href="#i-update"/></svg><span>Обновления</span><i class="upd-dot" hidden></i></button>
@@ -346,6 +348,32 @@
       </div>
     </section>
 
+    <!-- Роутеры Keenetic -->
+    <section id="page-routers" class="page" hidden>
+      <h1>Роутеры</h1>
+      <p class="page-note">Панель сама прописывает маршруты в роутеры Keenetic, которые подключены к каскаду. На роутер ничего не нужно устанавливать.</p>
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Роутеры Keenetic</h2>
+            <p class="hint">Панель проверяет роутеры раз в 5 минут и возвращает свои маршруты, если они пропали</p>
+          </div>
+          <button id="btn-router-add" class="primary small" type="button">Добавить роутер</button>
+        </div>
+        <div id="routers-list"></div>
+      </section>
+      <section class="card router-help">
+        <h2>Как подготовить роутер</h2>
+        <ol class="help-steps">
+          <li>Подключи роутер к каскаду: создай для него пользователя в разделе «Пользователи» и загрузи файл настроек в Keenetic.</li>
+          <li>В Keenetic открой «Пользователи и доступ» и создай пользователя для панели, например <code>finevps</code>, с доступом к веб-интерфейсу.</li>
+          <li>В «Межсетевом экране» выбери подключение к каскаду и добавь правило: разрешить, протокол TCP, источник <code>10.87.1.1</code>, порт назначения 80. Так в роутер сможет зайти только каскад.</li>
+          <li>Добавь роутер здесь: выбери его пользователя каскада и введи логин и пароль из второго шага.</li>
+        </ol>
+        <p class="dim">Маршруты по доменам работают в KeeneticOS 5 и новее. На старых прошивках панель прописывает только сети и адреса.</p>
+      </section>
+    </section>
+
     <!-- Telegram Proxy -->
     <section id="page-telegram" class="page" hidden>
       <h1>Telegram</h1>
@@ -510,6 +538,7 @@
 
   <div id="more-sheet" class="sheet" hidden>
     <div class="sheet-box" role="dialog" aria-modal="true" aria-label="Другие разделы">
+      <button class="sheet-item" type="button" data-go="routers"><svg><use href="#i-router"/></svg>Роутеры</button>
       <button class="sheet-item" type="button" data-go="telegram"><svg><use href="#i-tg"/></svg>Telegram</button>
       <button class="sheet-item" type="button" data-go="servers"><svg><use href="#i-server"/></svg>Серверы</button>
       <button class="sheet-item" type="button" data-go="updates"><svg><use href="#i-update"/></svg>Обновления<i class="upd-dot" hidden></i></button>
@@ -601,6 +630,45 @@
       <button id="xadd-close" type="button">Закрыть</button>
     </div>
   </div>
+</dialog>
+
+<dialog id="router-dialog" class="wide-dialog">
+  <form id="router-form">
+    <h2 id="router-title">Новый роутер</h2>
+    <label for="router-name">Название</label>
+    <input id="router-name" maxlength="40" autocomplete="off" required placeholder="Например, Дом">
+    <label for="router-user">Пользователь каскада, через которого подключён роутер</label>
+    <select id="router-user" required></select>
+    <div class="setup-row">
+      <div>
+        <label for="router-login">Логин в Keenetic</label>
+        <input id="router-login" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="finevps">
+      </div>
+      <div>
+        <label for="router-pass">Пароль</label>
+        <input id="router-pass" type="password" autocomplete="new-password">
+      </div>
+    </div>
+    <p class="hint" id="router-pass-hint">Пароль хранится только на сервере 1 и в браузер не возвращается.</p>
+    <label>Режим</label>
+    <div class="pills" role="group" aria-label="Режим роутера">
+      <button type="button" data-router-mode="all" aria-pressed="true">Всё через каскад, кроме выбранного</button>
+      <button type="button" data-router-mode="only" aria-pressed="false">Через каскад только выбранное</button>
+    </div>
+    <p class="hint" id="router-mode-hint"></p>
+    <label>Сервисы</label>
+    <div id="router-services" class="router-services"></div>
+    <label for="router-custom">Свои сайты и сети, по одному в строке</label>
+    <textarea id="router-custom" rows="4" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="gosuslugi.ru&#10;109.207.0.0/20"></textarea>
+    <label for="router-isp">Подключение к провайдеру</label>
+    <select id="router-isp"></select>
+    <p class="hint">Обычно панель находит его сама. Список подключений появится после первой проверки роутера.</p>
+    <p id="router-error" class="error" role="alert" hidden></p>
+    <div class="buttons dialog-buttons">
+      <button class="primary" type="submit">Сохранить и применить</button>
+      <button id="router-cancel" type="button">Отмена</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="rename-dialog">

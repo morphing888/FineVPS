@@ -63,6 +63,20 @@ t "проверка: российская сеть" bash -c "$E route check 77.8
 t "проверка: остальные адреса" bash -c "$E route check 9.9.9.9 | grep -q '\"target\":\"2\",\"reason\":\"остальные адреса\"'"
 t "проверка: YouTube" bash -c "$E route check $YT_SITE | grep -q '\"reason\":\"YouTube\"'"
 t "список маршрутов: правильный JSON" bash -c "$E route json | python3 -I -m json.tool >/dev/null"
+# Списки для роутеров Keenetic: YouTube, выбранный Steam и Instagram, которого нет в каскаде.
+printf 'instagram.com\nfull:www.instagram.com\ncdninstagram.com\n' >"$W/v2fly/instagram"
+"${ENT[@]}" route export youtube steam instagram >"$W/export.json" 2>"$W/export.err"; rc=$?
+t "списки для роутеров" python3 -I -c "
+import json, sys
+d = {s['id']: s for s in json.load(open('$W/export.json'))['services']}
+y, st, ig = d['youtube'], d['steam'], d['instagram']
+ok = $rc == 0 and list(d) == ['youtube', 'steam', 'instagram']
+ok = ok and 'youtube.com' in y['domains'] and 'googlevideo.com' in y['domains'] and len(y['domains']) < 20
+ok = ok and st['nets'] == ['203.0.113.0/24'] and 'steampowered.com' in st['domains'] and 'store.steampowered.com' not in st['domains']
+ok = ok and 'instagram.com' in ig['domains'] and 'www.instagram.com' not in ig['domains'] and 'fbcdn.net' in ig['domains']
+sys.exit(0 if ok else 1)"
+t "Instagram для роутера не включает его в каскаде" bash -c "$E route json | python3 -I -c 'import json,sys; s=[x for x in json.load(sys.stdin)[\"services\"] if x[\"id\"]==\"instagram\"][0]; sys.exit(0 if s[\"target\"]==\"auto\" else 1)'"
+t "неизвестный сервис для роутера отклонён" bash -c "! $E route export youtube nosuch >/dev/null 2>&1"
 "${ENT[@]}" routing >/dev/null 2>&1
 t "после routing правила на месте" test "$(seen $TG_IP)" = "$ENTRY_WAN"
 AWGC_RIPE_URL="file:///nonexistent/@ASN@" AWGC_V2FLY_URL="file:///nonexistent" "${ENT[@]}" route update >/dev/null 2>&1

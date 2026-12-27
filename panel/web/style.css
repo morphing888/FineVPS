@@ -324,7 +324,7 @@ dialog h2 { font-size: 18px; margin: 0 0 12px; overflow-wrap: anywhere; }
 .head-buttons { margin-top: 0; flex: none; }
 @media (max-width: 960px) {
   .more-tab { display: flex; }
-  .side nav .tab[data-page="telegram"], .side nav .tab[data-page="servers"], .side nav .tab[data-page="updates"] { display: none; }
+  .side nav .tab[data-page="routers"], .side nav .tab[data-page="telegram"], .side nav .tab[data-page="servers"], .side nav .tab[data-page="updates"] { display: none; }
   .route-row { flex-direction: column; align-items: stretch; gap: 10px; }
   .route-row .pills { display: grid; grid-template-columns: repeat(3, 1fr); }
   .route-row .pills button { padding: 8px 4px; white-space: nowrap; }
@@ -383,3 +383,31 @@ dialog h2 { font-size: 18px; margin: 0 0 12px; overflow-wrap: anywhere; }
 .qr-tabs { justify-content: center; margin-bottom: 12px; }
 .qr-tabs button { font-size: 12.5px; padding: 5px 12px; }
 
+
+/* Роутеры Keenetic */
+select, textarea { font: inherit; color: var(--ink); background: var(--input); border: 1px solid var(--line); border-radius: var(--r-field); padding: 9px 12px; width: 100%; }
+select:focus, textarea:focus { border-color: var(--brand); outline: none; }
+textarea { resize: vertical; min-height: 84px; font-size: 14px; }
+dialog select + label, dialog textarea + label, dialog .router-services + label, dialog .pills + .hint + label { margin-top: 12px; }
+#router-dialog .setup-row { grid-template-columns: 1fr 1fr; margin: 12px 0 0; }
+#router-dialog .pills button { text-align: left; }
+.router-services { display: flex; flex-wrap: wrap; gap: 6px; }
+.router-services label { display: inline-flex; align-items: center; gap: 7px; margin: 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--soft); font-size: 13px; cursor: pointer; }
+.router-services label:has(input:checked) { background: var(--brand-tint); border-color: var(--brand); color: var(--ink); }
+.router-services input { width: auto; margin: 0; accent-color: var(--brand); }
+.router { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 18px; align-items: start; padding: 14px 8px; }
+.router + .router { border-top: 1px solid var(--line); }
+.router-title { font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.router-sub { color: var(--dim); font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; }
+.router-what { color: var(--soft); font-size: 13.5px; margin-top: 6px; overflow-wrap: anywhere; }
+.router-msg { font-size: 13px; margin: 6px 0 0; overflow-wrap: anywhere; }
+.router-msg.bad { color: var(--bad); }
+.router-msg.warn { color: var(--warn); }
+.router-help { margin-top: 16px; }
+.help-steps { margin: 10px 0 12px; padding-left: 20px; color: var(--soft); font-size: 14px; max-width: 80ch; }
+.help-steps li + li { margin-top: 6px; }
+@media (max-width: 760px) {
+  .router { grid-template-columns: minmax(0, 1fr); }
+  .router .actions { justify-content: flex-start; }
+  #router-dialog .setup-row { grid-template-columns: 1fr; }
+}

@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "0.9.11"
+const version = "0.10.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -130,6 +130,7 @@ func cmdServe(args []string) {
 	go app.watchUplink(ctx)
 	go app.watchTools(ctx, 3*time.Minute)
 	go app.watchSystem(ctx, 10*time.Minute)
+	go app.watchRouters(ctx, 5*time.Minute)
 	srv, err := app.Server()
 	if err != nil {
 		log.Fatal(err)
