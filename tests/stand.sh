@@ -66,7 +66,7 @@ in_ns inet ip addr add $WORLD_SITE/32 dev lo
 in_ns inet ip addr add $YT_SITE/32 dev lo
 in_ns inet ip addr add $YT_APP_SITE/32 dev lo
 in_ns inet ip addr add 8.8.8.8/32 dev lo
-for a in 203.0.113.10 198.51.100.7 192.0.2.50 192.0.2.60; do in_ns inet ip addr add $a/32 dev lo; done # сервисы для маршрутов
+for a in 203.0.113.10 198.51.100.7 192.0.2.50 192.0.2.60 192.0.2.200; do in_ns inet ip addr add $a/32 dev lo; done # сервисы для маршрутов
 
 # --- сайт, который показывает адрес посетителя ---
 cat >"$W/site.py" <<'EOF'
@@ -114,6 +114,14 @@ printf 'steampowered.com\nfull:store.steampowered.com\n# комментарий\
 printf 'discord.com @ads\ninclude:discord-extra\nkeyword:disc\n' >"$W/v2fly/discord"
 printf 'domain:discordapp.net\nfull:gateway.discord.gg\n' >"$W/v2fly/discord-extra"
 printf 'google.com\nyoutube.com\nwww.youtube.com\ninclude:youtube\n' >"$W/v2fly/google"
+# Наборы geosite/geoip: разбирает собранная панель, файлы пишет tests/geodat.py.
+export AWGC_GEO_TOOL="$HERE/../awg-cascade-panel" AWGC_GEO_URL="file://$W/geo/@SRC@-@KIND@.dat"
+mkdir -p "$W/geo"
+python3 -I "$HERE/geodat.py" site "$W/geo/runetfreedom-site.dat" \
+    "netflix=netflix.com,full:www.netflix.com,nflxvideo.net,keyword:netflix,regexp:^nf[0-9]+$" \
+    "ru-blocked=blocked-one.example,blocked-two.example" "youtube=youtube.com"
+python3 -I "$HERE/geodat.py" ip "$W/geo/runetfreedom-ip.dat" "netflix=192.0.2.128/25,2001:db8::/32" "ru-blocked=gen:70000"
+python3 -I "$HERE/geodat.py" ip "$W/geo/daniellavrushin-ip.dat" "telegram=198.51.100.0/24"
 export AWGC_SSH_OPTS="-i $W/id -o UserKnownHostsFile=$W/kh -o BatchMode=yes -o SendEnv=AWGC_*"
 export PATH=/usr/local/bin:/usr/local/sbin:$PATH
 BIN=/usr/local/sbin/awg-cascade
@@ -200,6 +208,7 @@ t "другие порты 1.1.1.1 открыты"                tcp_ok 1.1.1.1
 pkill -f 'http.server 443 --bind 1.1.1.1'; pkill -f 'http.server 8443 --bind 1.1.1.1'
 
 if [[ -n ${E2E:-} ]]; then . "$HERE/panel-stand.inc"; exit $?; fi
+if [[ -n ${ROUTES_ONLY:-} ]]; then . "$HERE/routes-stand.inc"; echo "ИТОГ: пройдено $PASS, не пройдено $FAIL"; [[ $FAIL -eq 0 ]]; exit; fi # только маршруты, для отладки
 
 echo "--- отказ связи с сервером 2 ---"
 in_ns entry awg-quick down awguplink >/dev/null 2>&1

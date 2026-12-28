@@ -366,6 +366,16 @@ func TestRouterSyncModes(t *testing.T) {
 		t.Fatalf("нет подсказки про основное подключение: %v", r.Status.Warn)
 	}
 
+	// Сервис удалили из каталога: остальное настраивается, роутер предупреждает.
+	r.Via = RList{Services: []string{"youtube", "netflix"}}
+	if err := syncFake(t, host, r, testLists, false); err != nil || !r.Status.OK {
+		t.Fatalf("без сервиса в каталоге: %v %+v", err, r.Status)
+	}
+	if !strings.Contains(strings.Join(r.Status.Warn, " | "), "Сервиса «netflix» больше нет в каталоге") ||
+		strings.Join(f.groups["finevps-1"], " ") != "googlevideo.com youtube.com" {
+		t.Fatalf("предупреждение: %v, группа %v", r.Status.Warn, f.groups)
+	}
+
 	// Удаление роутера из панели: свои записи убираются, ручной маршрут остаётся.
 	if err := syncFake(t, host, r, nil, true); err != nil {
 		t.Fatal(err)
@@ -486,7 +496,7 @@ func TestRoutersAPI(t *testing.T) {
 	a, h := testApp(t)
 	cli := filepath.Join(t.TempDir(), "cli")
 	script := "#!/bin/bash\ncase \"$1 $2\" in\n" +
-		" 'route json') echo '{\"services\":[{\"id\":\"instagram\",\"name\":\"Instagram\"},{\"id\":\"steam\",\"name\":\"Steam\"}],\"rules\":[],\"dns\":true}' ;;\n" +
+		" 'route json') echo '{\"services\":[{\"id\":\"instagram\",\"name\":\"Instagram\"},{\"id\":\"steam\",\"name\":\"Steam\",\"domains\":5,\"nets\":1,\"updated\":100}],\"rules\":[],\"dns\":true,\"ytRouterDomains\":42}' ;;\n" +
 		" 'route export') echo '{\"services\":[]}' ;;\nesac\n"
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -504,7 +514,8 @@ func TestRoutersAPI(t *testing.T) {
 		Services []svcName `json:"services"`
 	}
 	if json.Unmarshal(do(h, "GET", "/secret/api/routers", "", nil, ck).Body.Bytes(), &g) != nil || len(g.Routers) != 0 ||
-		len(g.Users) != 2 || len(g.Services) != 3 || g.Services[0].ID != "youtube" {
+		len(g.Users) != 2 || len(g.Services) != 3 || g.Services[0].ID != "youtube" || g.Services[0].Domains != 42 ||
+		g.Services[2].Nets != 1 || g.Services[2].Updated != 100 || g.Services[1].Updated != 0 {
 		t.Fatalf("список: %+v", g)
 	}
 	bad := []string{

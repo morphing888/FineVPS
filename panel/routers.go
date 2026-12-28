@@ -664,6 +664,11 @@ func syncRouterSteps(ctx context.Context, r *Router, targets []keenTarget, host 
 	var want desired
 	if !remove {
 		want = buildDesired(r.list(), lists)
+		for _, id := range r.list().Services {
+			if _, ok := lists[id]; !ok {
+				st.Warn = append(st.Warn, "Сервиса «"+id+"» больше нет в каталоге: он пропущен. Убери его в настройках роутера")
+			}
+		}
 	}
 	if target == "" && (len(want.Nets) > 0 || len(want.Domains) > 0) {
 		return fail(errors.New("не нашёл подключение к провайдеру: выбери его в настройках роутера"))
@@ -827,7 +832,18 @@ func (a *App) syncRouters(ctx context.Context, ids ...string) {
 	if len(todo) == 0 {
 		return
 	}
-	lists, lerr := a.exportLists(ctx, usedServices(todo))
+	// Сервис могли удалить из каталога: его не спрашиваем, роутер получит остальное и предупреждение.
+	known := map[string]bool{}
+	for _, s := range a.routerServices(ctx) {
+		known[s.ID] = true
+	}
+	var want []string
+	for _, id := range usedServices(todo) {
+		if known[id] {
+			want = append(want, id)
+		}
+	}
+	lists, lerr := a.exportLists(ctx, want)
 	ips := userIPs(a.cfg.State)
 	for _, r := range todo {
 		st.mu.Lock()
@@ -952,15 +968,18 @@ func (a *App) routersGet(w http.ResponseWriter, r *http.Request) {
 	for _, u := range listUsers(a.cfg.State) {
 		users = append(users, user{u.Name, u.IP})
 	}
-	writeJSON(w, map[string]any{"routers": views, "users": users, "services": a.routerServices(r.Context())})
+	writeJSON(w, map[string]any{"routers": views, "users": users, "services": a.routerServices(r.Context()), "maxDomains": maxRouterDoms, "maxNets": maxRouterNets})
 }
 
 type svcName struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Domains int    `json:"domains"`
+	Nets    int    `json:"nets"`
+	Updated int64  `json:"updated"`
 }
 
-// routerServices: сервисы, которые можно выбрать для роутера. YouTube первым.
+// routerServices: сервисы, которые можно выбрать для роутера, с размерами списков. YouTube первым.
 func (a *App) routerServices(ctx context.Context) []svcName {
 	st := a.routers()
 	st.svcMu.Lock()
@@ -968,7 +987,7 @@ func (a *App) routerServices(ctx context.Context) []svcName {
 	if st.svc != nil && time.Since(st.svcAt) < 2*time.Minute {
 		return st.svc
 	}
-	out := []svcName{{"youtube", "YouTube"}}
+	out := []svcName{{ID: "youtube", Name: "YouTube"}}
 	s, err := a.runCLI(ctx, "route", "json")
 	if err != nil {
 		return out
@@ -976,12 +995,22 @@ func (a *App) routerServices(ctx context.Context) []svcName {
 	defer func() { st.svc, st.svcAt = out, time.Now() }()
 	var d struct {
 		Services []svcName `json:"services"`
+		YT       int       `json:"ytRouterDomains"`
 	}
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	if json.Unmarshal([]byte(lines[len(lines)-1]), &d) == nil {
+		out[0].Domains, out[0].Updated = d.YT, 1
 		out = append(out, d.Services...)
 	}
 	return out
+}
+
+// forgetServices: каталог изменился, роутерам нужен свежий список сервисов.
+func (a *App) forgetServices() {
+	st := a.routers()
+	st.svcMu.Lock()
+	st.svc = nil
+	st.svcMu.Unlock()
 }
 
 func cleanText(s string, max int) (string, bool) {

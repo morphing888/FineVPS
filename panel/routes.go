@@ -34,6 +34,9 @@ func (a *App) cliOK(w http.ResponseWriter, r *http.Request, args ...string) {
 		writeErr(w, http.StatusConflict, lastLine(out))
 		return
 	}
+	if len(args) > 0 && args[0] == "route" {
+		a.forgetServices() // списки или каталог сервисов изменились
+	}
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

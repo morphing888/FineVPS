@@ -297,7 +297,49 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const txt = await pg.textContent("#route-check");
     assert.ok(/203\.0\.113\.5/.test(txt) && /Сервер 1/.test(txt) && /Steam/.test(txt), txt);
   });
+  await t("маршруты: новый сервис из наборов списков", async () => {
+    await pg.click("#btn-svc-add");
+    await pg.locator("#svc-popular button", { hasText: "Telegram" }).waitFor({ timeout: 15000 });
+    await pg.fill("#svc-q", "netflix");
+    await pg.locator("#svc-results li, #svc-geo-state button").first().waitFor({ timeout: 15000 });
+    if (await pg.locator("#svc-geo-state button").count()) {
+      await pg.click("#svc-geo-state button");
+      await pg.locator("#svc-results li", { hasText: "netflix" }).first().waitFor({ timeout: 60000 });
+    }
+    await pg.locator("#svc-results li", { hasText: "сайты · netflix" }).getByRole("button", { name: "Добавить" }).click();
+    await pg.locator("#svc-results li", { hasText: "сети · netflix" }).getByRole("button", { name: "Добавить" }).click();
+    assert.strictEqual(await pg.inputValue("#svc-name"), "netflix", "название не подставилось");
+    await pg.fill("#svc-name", "Netflix");
+    await pg.fill("#svc-desc", "Фильмы и сериалы");
+    assert.strictEqual(await pg.locator("#svc-picked li").count(), 2);
+    if (SHOTS) await pg.screenshot({ path: SHOTS + "/svc-dialog.png" });
+    await pg.click("#svc-form button[type=submit]");
+    await svc("Netflix").waitFor({ timeout: 60000 });
+    assert.strictEqual(await pg.locator(".route-row").count(), 10);
+    assert.ok(await pg.isVisible("#catalog-reset-row"), "нет кнопки «Вернуть стандартные»");
+    await svc("Netflix").getByRole("button", { name: "Сервер 1" }).click();
+    await pg.waitForFunction(() => /домен.* · обновлено/.test([...document.querySelectorAll(".route-row")].find(r => /Netflix/.test(r.textContent)).textContent), null, { timeout: 30000 });
+  });
+  await t("маршруты: неверный ввод в окне сервиса", async () => {
+    await svc("Netflix").getByRole("button", { name: "Изменить" }).click();
+    assert.strictEqual(await pg.locator("#svc-picked li").count(), 2, "источники не загрузились в окно");
+    await pg.fill("#svc-asns", "AS12x");
+    await pg.click("#svc-form button[type=submit]");
+    await pg.waitForSelector("#svc-error:not([hidden])");
+    assert.match(await pg.textContent("#svc-error"), /номер сети/i);
+    await pg.click("#svc-cancel");
+  });
   if (SHOTS) { await pg.mouse.move(2, 2); await pg.screenshot({ path: SHOTS + "/routes.png", fullPage: true }); }
+  await t("маршруты: удаление сервиса и возврат стандартных", async () => {
+    await svc("Netflix").getByRole("button", { name: "Удалить" }).click();
+    await pg.click("#confirm-yes");
+    await pg.waitForFunction(() => document.querySelectorAll(".route-row").length === 9, null, { timeout: 30000 });
+    await pg.click("#btn-catalog-reset");
+    await pg.click("#confirm-yes");
+    await pg.waitForSelector("#catalog-reset-row[hidden]", { state: "attached", timeout: 60000 });
+    assert.strictEqual(await pg.locator(".route-row").count(), 9);
+    assert.strictEqual(await svc("Steam").getByRole("button", { name: "Сервер 1" }).getAttribute("aria-pressed"), "true", "выбор сервера стандартного сервиса пропал");
+  });
   await t("маршруты: удаление правила с отменой", async () => {
     await pg.locator(".rule", { hasText: "example.org" }).getByRole("button", { name: "Удалить" }).click();
     await pg.locator("#toast").getByRole("button", { name: "Отменить" }).click({ timeout: 20000 });
@@ -556,6 +598,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await pg.click('[data-router-mode="only"]');
     assert.strictEqual(await pg.inputValue("#router-custom"), "", "у режимов свои списки");
     await pg.locator("#router-services label", { hasText: "YouTube" }).click();
+    assert.match(await pg.textContent("#router-fit"), /В роутер: [1-9][\d\s]* домен\S* из 1\s200, 0 сетей из 1\s000/);
+    assert.ok(!(await pg.getAttribute("#router-fit", "class")).includes("over"));
     if (SHOTS) await pg.screenshot({ path: SHOTS + "/router-dialog.png" });
     await pg.click('#router-form button[type=submit]');
     await pg.waitForFunction(() => /Через каскад: YouTube/.test(document.getElementById("routers-list").textContent), null, { timeout: 30000 });

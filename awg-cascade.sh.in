@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.10.8"
+VERSION="0.11.0"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"
@@ -106,6 +106,10 @@ YT_DEFAULT="${AWGC_YT_DEFAULT:-t2}"
 ROUTES_DIR="$STATE/routes"
 RIPE_URL="${AWGC_RIPE_URL:-https://stat.ripe.net/data/announced-prefixes/data.json?resource=@ASN@}"
 V2FLY_URL="${AWGC_V2FLY_URL:-https://raw.githubusercontent.com/v2fly/domain-list-community/master/data}"
+# Наборы geosite/geoip (формат Xray): их разбирает панель (awg-cascade-panel geo).
+GEO_TOOL="${AWGC_GEO_TOOL:-$PANEL_BIN}"
+GEO_SOURCES="runetfreedom loyalsoldier daniellavrushin v2fly"
+ROUTE_DOMAINS_MAX=100000 ROUTE_NETS_MAX=200000
 IF_WARP="awgwarp"
 WARP_TABLE=8702
 WARP_MARK="0x200000"
@@ -3513,11 +3517,20 @@ cmd_bootstrap() { # подготовка сервера 1 до подключе�
 }
 
 # ---------- маршруты сервисов ----------
-# Каталог: номер|название|описание|список v2fly|номера AS|основные домены.
-# Сети по номерам AS берутся из RIPEstat, домены из открытых списков v2fly/domain-list-community.
-# Номера AS указаны только там, где сеть принадлежит самому сервису: в сетях Google, Meta и Microsoft
-# много чужих сервисов, поэтому для них используются только домены.
+# Каталог: номер|название|описание|источники|номера AS|свои домены и сети.
+# Источники через пробел:
+#   NAME или v2fly:NAME   — список v2fly/domain-list-community (текстом с GitHub);
+#   site:НАБОР:КАТЕГОРИЯ  — домены категории geosite из набора (geo_url);
+#   ip:НАБОР:КАТЕГОРИЯ    — сети IPv4 категории geoip из набора.
+# Сети по номерам AS берутся из RIPEstat. Номера AS указаны только там, где сеть принадлежит
+# самому сервису: в сетях Google, Meta и Microsoft много чужих сервисов.
+# Каталог редактируется в панели и хранится в $ROUTES_DIR/catalog; пока его нет, действует
+# стандартный.
 routes_catalog() {
+    if [[ -s $ROUTES_DIR/catalog ]]; then cat "$ROUTES_DIR/catalog"; else routes_default; fi
+}
+
+routes_default() {
     cat <<'EOF'
 steam|Steam|Магазин, загрузки игр и сетевая игра|steam|AS32590|steampowered.com steamcommunity.com steamstatic.com steamcontent.com steamserver.net steamgames.com valvesoftware.com steam-chat.com steamusercontent.com
 google|Google|Поиск, почта, карты, магазин приложений. YouTube настраивается в своём разделе|google||google.com google.ru gstatic.com googleapis.com gmail.com googleusercontent.com android.com gvt1.com gvt2.com
@@ -3609,9 +3622,14 @@ routes_rules() {
     done
 }
 
+# Наборы сетей создаются на ROUTE_NETS_MAX сетей. «create -exist» с другим размером падает на наборе,
+# созданном прежней версией (65 536), поэтому существующий не пересоздаётся: его заменит swap.
+net_set() { ipset list -n "$1" >/dev/null 2>&1 || ipset create "$1" hash:net maxelem "$ROUTE_NETS_MAX"; }
+
 load_net_set() { # набор, файл со списком сетей или пусто
+    ipset destroy awgc_tmp 2>/dev/null || true # остался от прерванного запуска
     {
-        printf 'create awgc_tmp hash:net\nflush awgc_tmp\n'
+        printf 'create awgc_tmp hash:net maxelem %s\nflush awgc_tmp\n' "$ROUTE_NETS_MAX"
         if [[ -n $2 && -s $2 ]]; then awk '{print "add awgc_tmp " $1}' "$2"; fi
     } | ipset -exist restore
     ipset swap awgc_tmp "$1"
@@ -3622,13 +3640,13 @@ routes_sets() {
     local t id f
     routes_files
     for t in 1 2; do
-        ipset create "awgc_c${t}n" hash:net -exist
+        net_set "awgc_c${t}n"
         ipset create "awgc_c${t}d" hash:ip timeout 21600 -exist
         awk -v t="$t" '$1 == t && $2 ~ /^[0-9.\/]+$/ {print $2}' "$ROUTES_DIR/custom" >"$ROUTES_DIR/c$t.nets"
         load_net_set "awgc_c${t}n" "$ROUTES_DIR/c$t.nets"
     done
     while IFS='|' read -r id _; do
-        ipset create "awgc_s_${id}n" hash:net -exist
+        net_set "awgc_s_${id}n"
         ipset create "awgc_s_${id}d" hash:ip timeout 21600 -exist
         f=""
         if [[ -n $(route_target "$id") ]]; then f="$ROUTES_DIR/cache/$id.nets"; fi
@@ -3664,33 +3682,100 @@ v2fly_domains() { # список, глубина вложенности
     done <<<"$body"
 }
 
-svc_refresh() { # скачать списки сервиса. Если источник не ответил, остаётся прошлый список
-    local id=$1 dir="$ROUTES_DIR/cache" tmp="$ROUTES_DIR/tmp" asn body list asns fb failed=0
-    mkdir -p "$dir" "$tmp"
-    list=$(svc_field "$id" 4); asns=$(svc_field "$id" 5); fb=$(svc_field "$id" 6)
-    if [[ -n $asns ]]; then
-        : >"$tmp/nets"
-        for asn in $asns; do
-            if body=$(curl -fsSL --retry 2 --max-time 30 "${RIPE_URL//@ASN@/$asn}" 2>/dev/null); then
-                grep -oE '"prefix" *: *"[0-9.]+/[0-9]+"' <<<"$body" | grep -oE '[0-9.]+/[0-9]+' >>"$tmp/nets" || true
-            fi
-        done
-        awk -F'[./]' 'NF == 5 && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 && $5 >= 8 && $5 <= 32' "$tmp/nets" | sort -u >"$tmp/nets.ok"
-        if [[ -s $tmp/nets.ok ]]; then mv "$tmp/nets.ok" "$dir/$id.nets"; else failed=1; fi
+geo_name() {
+    case $1 in
+        runetfreedom) printf 'RuNet Freedom' ;; loyalsoldier) printf 'Loyalsoldier' ;;
+        daniellavrushin) printf 'DanielLavrushin' ;; v2fly) printf 'v2fly' ;;
+    esac
+}
+
+geo_url() { # набор, site|ip. Пусто: такого файла у набора нет
+    local u=""
+    case $1-$2 in
+        runetfreedom-site)    u=https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat ;;
+        runetfreedom-ip)      u=https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat ;;
+        loyalsoldier-site)    u=https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat ;;
+        loyalsoldier-ip)      u=https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat ;;
+        daniellavrushin-ip)   u=https://github.com/DanielLavrushin/b4geoip/releases/latest/download/geoip.dat ;;
+        v2fly-site)           u=https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat ;;
+        v2fly-ip)             u=https://github.com/v2fly/geoip/releases/latest/download/geoip.dat ;;
+    esac
+    if [[ -n $u && -n ${AWGC_GEO_URL:-} ]]; then u=${AWGC_GEO_URL//@SRC@/$1}; u=${u//@KIND@/$2}; fi
+    printf '%s' "$u"
+}
+
+geo_file() { printf '%s/geo/%s-%s.dat' "$ROUTES_DIR" "$1" "$2"; }
+
+geo_fetch() { # набор, site|ip, force. Скачивает не чаще раза в 20 часов; при сбое остаётся прежний файл
+    local src=$1 kind=$2 f u tmp
+    f=$(geo_file "$src" "$kind"); u=$(geo_url "$src" "$kind")
+    [[ -n $u ]] || return 1
+    if [[ ${3:-} != force && -s $f ]] && (( $(date +%s) - $(stat -c %Y "$f") < 72000 )); then return 0; fi
+    mkdir -p "${f%/*}"
+    tmp="$f.tmp"
+    if curl -fsSL --retry 2 --max-time 900 -o "$tmp" "$u" 2>/dev/null && [[ -x $GEO_TOOL ]] \
+       && "$GEO_TOOL" geo list "$kind" "$tmp" >/dev/null 2>&1; then
+        mv "$tmp" "$f"
+        return 0
     fi
-    if ! v2fly_domains "$list" 0 >"$tmp/dom"; then failed=1; : >"$tmp/dom"; fi
-    if [[ -s $tmp/dom || ! -s $dir/$id.domains ]]; then
-        printf '%s\n' $fb >>"$tmp/dom"
+    rm -f "$tmp"
+    [[ -s $f ]]
+}
+
+geo_get() { # набор, site|ip, категория: домены или сети
+    local f
+    geo_fetch "$1" "$2" || return 1
+    f=$(geo_file "$1" "$2")
+    "$GEO_TOOL" geo get "$2" "$f" "$3" 2>/dev/null
+}
+
+svc_refresh() { # скачать списки сервиса. Если источник не ответил, остаётся прошлый список
+    local id=$1 dir="$ROUTES_DIR/cache" tmp="$ROUTES_DIR/tmp" asn body src asns extra failed=0 nets_wanted=0 total
+    mkdir -p "$dir" "$tmp"
+    src=$(svc_field "$id" 4); asns=$(svc_field "$id" 5); extra=$(svc_field "$id" 6)
+    : >"$tmp/nets"; : >"$tmp/dom"
+    for asn in $asns; do
+        nets_wanted=1
+        if body=$(curl -fsSL --retry 2 --max-time 30 "${RIPE_URL//@ASN@/$asn}" 2>/dev/null); then
+            grep -oE '"prefix" *: *"[0-9.]+/[0-9]+"' <<<"$body" | grep -oE '[0-9.]+/[0-9]+' >>"$tmp/nets" || true
+        else
+            failed=1
+        fi
+    done
+    local t
+    for t in $src; do
+        case $t in
+            site:*:*) geo_get "$(cut -d: -f2 <<<"$t")" site "${t#site:*:}" >>"$tmp/dom" || failed=1 ;;
+            ip:*:*)   nets_wanted=1; geo_get "$(cut -d: -f2 <<<"$t")" ip "${t#ip:*:}" >>"$tmp/nets" || failed=1 ;;
+            *)        v2fly_domains "${t#v2fly:}" 0 >>"$tmp/dom" || failed=1 ;;
+        esac
+    done
+    for t in $extra; do
+        if is_net "$t"; then nets_wanted=1; printf '%s\n' "$t" >>"$tmp/nets"; else printf '%s\n' "$t" >>"$tmp/dom"; fi
+    done
+    if (( nets_wanted )); then
+        awk -F'[./]' 'NF == 5 && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 && $5 >= 8 && $5 <= 32 {print}
+                      NF == 4 && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 {print $0 "/32"}' "$tmp/nets" \
+            | sort -u | awk -v m="$ROUTE_NETS_MAX" 'NR <= m' >"$tmp/nets.ok"
+        if [[ -s $tmp/nets.ok ]]; then mv "$tmp/nets.ok" "$dir/$id.nets"; else failed=1; fi
+    else
+        rm -f "$dir/$id.nets"
+    fi
+    if [[ -s $tmp/dom || ! -s $dir/$id.domains || $failed == 0 ]]; then
         tr 'A-Z' 'a-z' <"$tmp/dom" \
             | grep -E '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$' \
             | awk -v yt="$YT_DOMAINS" 'BEGIN {n = split(yt, a, " ")}
                 {for (i = 1; i <= n; i++) if ($1 == a[i] || substr($1, length($1) - length(a[i])) == "." a[i]) next; print}' \
-            | sort -u | awk 'NR <= 5000' >"$dir/$id.domains"
+            | collapse_domains >"$tmp/dom.ok" || true
+        total=$(wc -l <"$tmp/dom.ok")
+        head -n "$ROUTE_DOMAINS_MAX" "$tmp/dom.ok" >"$dir/$id.domains"
+        if (( total > ROUTE_DOMAINS_MAX )); then echo "$total" >"$dir/$id.cut"; else rm -f "$dir/$id.cut"; fi
     fi
+    rm -f "$tmp/dom" "$tmp/dom.ok" "$tmp/nets" "$tmp/nets.ok"
     date +%s >"$dir/$id.time"
     if (( failed )); then
         echo 1 >"$dir/$id.err"
-        warn "$(svc_field "$id" 2): источник списков не ответил, оставлен прежний список"
+        warn "$(svc_field "$id" 2): источник списков не ответил, недостающее взято из прежнего списка"
     else
         : >"$dir/$id.err"
     fi
@@ -3728,6 +3813,107 @@ route_set() {
     ipset flush "awgc_s_${id}d" 2>/dev/null || true
     routes_apply
     ok "$(svc_field "$id" 2): $(target_name "$t")"
+}
+
+svc_text_ok() { # название или описание: без «|», кавычек, обратной косой черты и управляющих знаков
+    local v=$1 max=$2
+    (( ${#v} <= max )) && [[ $v != *'|'* && $v != *'"'* && $v != *\\* ]] && [[ ! $v =~ [[:cntrl:]] ]]
+}
+
+catalog_write() { # заменить строку сервиса (или добавить в конец); пусто во втором аргументе — удалить
+    local id=$1 line=${2:-} f="$ROUTES_DIR/catalog" found=0 cur
+    {
+        while IFS= read -r cur; do
+            if [[ ${cur%%|*} == "$id" ]]; then
+                found=1
+                if [[ -n $line ]]; then printf '%s\n' "$line"; fi
+            else
+                printf '%s\n' "$cur"
+            fi
+        done < <(routes_catalog)
+        if (( ! found )) && [[ -n $line ]]; then printf '%s\n' "$line"; fi
+    } >"$f.tmp"
+    mv "$f.tmp" "$f"
+}
+
+# route svc-save НОМЕР НАЗВАНИЕ ОПИСАНИЕ ИСТОЧНИКИ НОМЕРА_AS СВОИ_АДРЕСА: добавить или изменить сервис.
+svc_save() {
+    local id=${1:-} name=${2:-} desc=${3:-} src=${4:-} asns=${5:-} extra=${6:-} t v out="" n
+    [[ $id =~ ^[a-z0-9]{2,16}$ && $id != youtube ]] || die "номер сервиса: от 2 до 16 латинских букв и цифр"
+    name=$(xargs <<<"$name" 2>/dev/null || true)
+    [[ -n $name ]] && svc_text_ok "$name" 40 || die "название сервиса: до 40 знаков, без «|», кавычек и обратной косой черты"
+    svc_text_ok "$desc" 120 || die "описание сервиса: до 120 знаков, без «|», кавычек и обратной косой черты"
+    n=0
+    for t in $src; do
+        n=$((n + 1))
+        [[ $t =~ ^(v2fly:)?[a-z0-9][a-z0-9!._-]{0,63}$ || $t =~ ^site:(runetfreedom|loyalsoldier|v2fly):[a-z0-9][a-z0-9!@._-]{0,63}$ \
+           || $t =~ ^ip:(runetfreedom|loyalsoldier|daniellavrushin|v2fly):[a-z0-9][a-z0-9!._-]{0,63}$ ]] || die "неверный источник: $t"
+    done
+    (( n <= 20 )) || die "источников не больше 20"
+    n=0
+    for t in $asns; do
+        n=$((n + 1))
+        [[ $t =~ ^AS[0-9]{1,10}$ ]] || die "неверный номер сети: $t. Пример: AS62041"
+    done
+    (( n <= 20 )) || die "номеров сетей не больше 20"
+    n=0
+    for t in $extra; do
+        n=$((n + 1))
+        v=$(route_norm "$t")
+        if is_net "$v"; then valid_net "$v" || die "$(net_error "$v")"; else valid_domain "$v" || die "неверный адрес сайта: $v"; fi
+        out+=" $v"
+    done
+    (( n <= 300 )) || die "своих адресов у сервиса не больше 300"
+    [[ -n $src$asns$out ]] || die "укажи хотя бы один источник списков или свой адрес"
+    routing_lock
+    catalog_write "$id" "$id|$name|$desc|$(xargs <<<"$src")|$(xargs <<<"$asns")|$(xargs <<<"$out")"
+    svc_refresh "$id"
+    if [[ -n $(route_target "$id") ]]; then ipset flush "awgc_s_${id}d" 2>/dev/null || true; fi
+    routes_apply
+    ok "сервис сохранён: $name"
+}
+
+svc_del() {
+    local id=${1:-} name
+    [[ -n $id && -n $(svc_field "$id" 1) ]] || die "неизвестный сервис: $id"
+    name=$(svc_field "$id" 2)
+    routing_lock
+    catalog_write "$id" ""
+    awk -v id="$id" '$1 != id' "$ROUTES_DIR/choice" >"$ROUTES_DIR/choice.tmp"
+    mv "$ROUTES_DIR/choice.tmp" "$ROUTES_DIR/choice"
+    rm -f "$ROUTES_DIR/cache/$id".*
+    routes_apply
+    ipset destroy "awgc_s_${id}n" 2>/dev/null || true
+    ipset destroy "awgc_s_${id}d" 2>/dev/null || true
+    ok "сервис удалён: $name"
+}
+
+catalog_reset() { # вернуть стандартные сервисы. Выбор серверов для них сохраняется
+    local id
+    routing_lock
+    while IFS='|' read -r id _; do
+        if [[ -z $(routes_default | awk -F'|' -v id="$id" '$1 == id') ]]; then
+            awk -v id="$id" '$1 != id' "$ROUTES_DIR/choice" >"$ROUTES_DIR/choice.tmp"
+            mv "$ROUTES_DIR/choice.tmp" "$ROUTES_DIR/choice"
+            rm -f "$ROUTES_DIR/cache/$id".*
+        fi
+    done < <(routes_catalog)
+    rm -f "$ROUTES_DIR/catalog"
+    routes_refresh all || true
+    routes_apply
+    ok "стандартные сервисы возвращены"
+}
+
+geo_fetch_cmd() { # route geo-fetch [НАБОР...]: скачать наборы для выбора категорий в панели
+    local src kind bad=0
+    for src in ${*:-$GEO_SOURCES}; do
+        [[ " $GEO_SOURCES " == *" $src "* ]] || die "неизвестный набор: $src"
+        for kind in site ip; do
+            [[ -n $(geo_url "$src" "$kind") ]] || continue
+            if geo_fetch "$src" "$kind"; then ok "$(geo_name "$src"): $kind"; else warn "$(geo_name "$src"): $kind не скачался"; bad=1; fi
+        done
+    done
+    return "$bad"
 }
 
 net_error() { # почему адрес или подсеть не подходит
@@ -3831,7 +4017,7 @@ route_check() {
 # список региональных доменов из YT_DOMAINS ему не нужен.
 YT_ROUTER_DOMAINS="youtube.com youtu.be yt.be googlevideo.com ytimg.com ggpht.com youtube-nocookie.com
 youtubei.googleapis.com yt3.googleusercontent.com withyoutube.com"
-ROUTER_DOMAINS_MAX=600 ROUTER_NETS_MAX=1000
+ROUTER_DOMAINS_MAX=1200 ROUTER_NETS_MAX=1000
 
 json_lines() { awk 'BEGIN {printf "["} NF {printf "%s\"%s\"", (n++ ? "," : ""), $1} END {printf "]"}'; }
 
@@ -3858,33 +4044,36 @@ route_export() { # route export ID... — домены и сети сервис�
             "$(printf '%s\n' $YT_ROUTER_DOMAINS | json_lines)"
         first=0
     fi
-    while IFS='|' read -r id name _ _ _ fb; do
+    while IFS='|' read -r id name _; do
         [[ $want == *" $id "* ]] || continue
         # Сервис может быть выбран только для роутера: тогда списков ещё нет, загружаем их.
         if [[ ! -s $dir/$id.time ]]; then svc_refresh "$id" >/dev/null 2>&1 || true; fi
         if (( ! first )); then printf ','; fi
         first=0
         printf '{"id":"%s","name":"%s","domains":%s,"nets":%s}' "$id" "$(json_str "$name")" \
-            "$({ printf '%s\n' $fb; cat "$dir/$id.domains" 2>/dev/null || true; } | collapse_domains | head -n "$ROUTER_DOMAINS_MAX" | json_lines)" \
+            "$({ cat "$dir/$id.domains" 2>/dev/null || true; } | collapse_domains | head -n "$ROUTER_DOMAINS_MAX" | json_lines)" \
             "$({ cat "$dir/$id.nets" 2>/dev/null || true; } | head -n "$ROUTER_NETS_MAX" | json_lines)"
     done < <(routes_catalog)
     printf ']}\n'
 }
 
 route_json() {
-    local id name desc t f nets doms upd err first=1 dns=false
+    local id name desc src asns extra t f nets doms upd err cut first=1 dns=false custom=false
     local dir="$ROUTES_DIR/cache"
+    if [[ -s $ROUTES_DIR/catalog ]]; then custom=true; fi
     printf '{"services":['
-    while IFS='|' read -r id name desc _; do
-        t=$(route_target "$id"); nets=0; doms=0; upd=0; err=false
+    while IFS='|' read -r id name desc src asns extra; do
+        t=$(route_target "$id"); nets=0; doms=0; upd=0; err=false; cut=0
         if [[ -s $dir/$id.nets ]]; then nets=$(wc -l <"$dir/$id.nets"); fi
         if [[ -s $dir/$id.domains ]]; then doms=$(wc -l <"$dir/$id.domains"); fi
         if [[ -s $dir/$id.time ]]; then upd=$(cat "$dir/$id.time"); fi
         if [[ -s $dir/$id.err ]]; then err=true; fi
+        if [[ -s $dir/$id.cut ]]; then cut=$(cat "$dir/$id.cut"); fi
         if (( ! first )); then printf ','; fi
         first=0
-        printf '{"id":"%s","name":"%s","desc":"%s","target":"%s","nets":%d,"domains":%d,"updated":%d,"error":%s}' \
-            "$id" "$name" "$desc" "${t:-auto}" "$nets" "$doms" "$upd" "$err"
+        printf '{"id":"%s","name":"%s","desc":"%s","target":"%s","nets":%d,"domains":%d,"cut":%d,"updated":%d,"error":%s,"sources":"%s","asns":"%s","extra":"%s"}' \
+            "$id" "$(json_str "$name")" "$(json_str "$desc")" "${t:-auto}" "$nets" "$doms" "$cut" "$upd" "$err" \
+            "$(json_str "$src")" "$(json_str "$asns")" "$(json_str "$extra")"
     done < <(routes_catalog)
     printf '],"rules":['
     first=1
@@ -3896,7 +4085,19 @@ route_json() {
         done <"$ROUTES_DIR/custom"
     fi
     if dns_running; then dns=true; fi
-    printf '],"dns":%s}\n' "$dns"
+    printf '],"dns":%s,"customCatalog":%s,"ytRouterDomains":%d,"geo":[' "$dns" "$custom" "$(wc -w <<<"$YT_ROUTER_DOMAINS")"
+    first=1
+    for src in $GEO_SOURCES; do
+        for t in site ip; do
+            [[ -n $(geo_url "$src" "$t") ]] || continue
+            f=$(geo_file "$src" "$t"); upd=0
+            if [[ -s $f ]]; then upd=$(stat -c %Y "$f"); fi
+            if (( ! first )); then printf ','; fi
+            first=0
+            printf '{"source":"%s","name":"%s","kind":"%s","updated":%d}' "$src" "$(geo_name "$src")" "$t" "$upd"
+        done
+    done
+    printf ']}\n'
 }
 
 route_list() {
@@ -3927,6 +4128,10 @@ cmd_route() {
         del)    route_del "$@" ;;
         check)  route_check "$@" ;;
         export) route_export "$@" ;;
+        svc-save) svc_save "$@" ;;
+        svc-del)  svc_del "$@" ;;
+        catalog-reset) catalog_reset ;;
+        geo-fetch) geo_fetch_cmd "$@" ;;
         update)
             routes_refresh all || true
             routes_apply
@@ -4148,6 +4353,13 @@ awg-cascade $VERSION: каскад AmneziaWG на двух серверах
   route update            обновить списки сетей и доменов сервисов
   route check АДРЕС       узнать, через какой сервер идёт адрес
   route export ID...      домены и сети сервисов для роутеров (youtube и номера из route list)
+  route svc-save ID НАЗВАНИЕ ОПИСАНИЕ ИСТОЧНИКИ AS АДРЕСА
+                          добавить или изменить сервис; источники: v2fly:NAME,
+                          site:НАБОР:КАТЕГОРИЯ, ip:НАБОР:КАТЕГОРИЯ (наборы: runetfreedom,
+                          loyalsoldier, daniellavrushin, v2fly)
+  route svc-del ID        удалить сервис
+  route catalog-reset     вернуть стандартные сервисы
+  route geo-fetch [НАБОР] скачать наборы geosite/geoip для выбора категорий
   tools check             узнать на GitHub последние версии zapret2, tpws, ByeDPI и wgcf
   tools update [ИМЯ|all]  обновить программы обхода; если способ стал работать хуже, вернуть прежнюю
   system check            узнать, сколько обновлений Ubuntu ждёт на серверах и нужна ли перезагрузка
