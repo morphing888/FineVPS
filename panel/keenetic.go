@@ -28,7 +28,7 @@ import (
 var (
 	errKeenAuth      = errors.New("роутер не принял логин или пароль")
 	errKeenForbidden = errors.New("роутер не пускает в веб-интерфейс через подключение к каскаду (код 403)")
-	errKeenHTTPS     = errors.New("Роутер пускает в веб-интерфейс через туннель только по HTTPS. В «Межсетевом экране» Keenetic для подключения к каскаду разреши TCP, источник 10.87.1.1, порт назначения 443")
+	errKeenHTTPS     = errors.New("Роутер пускает в веб-интерфейс через туннель только по HTTPS и по своему имени. Укажи у роутера в панели имя KeenDNS (в Keenetic: «Доменное имя»), а в «Межсетевом экране» для подключения к каскаду разреши TCP, источник 10.87.1.1, порт назначения 443")
 )
 
 type keenClient struct {
@@ -38,15 +38,33 @@ type keenClient struct {
 	hc    *http.Client
 }
 
-func newKeenClient(base, login, pass string, timeout time.Duration) *keenClient {
+// keenTarget: куда ходить. dial — адрес, к которому на самом деле подключаться: по имени
+// KeenDNS роутер отвечает только с этим именем в TLS (SNI), а соединение должно идти по туннелю.
+type keenTarget struct {
+	base string
+	dial string
+}
+
+func newKeenClient(t keenTarget, login, pass string, timeout time.Duration) *keenClient {
 	jar, _ := cookiejar.New(nil)
-	return &keenClient{base: strings.TrimRight(base, "/"), login: login, pass: pass,
+	d := &net.Dialer{Timeout: 6 * time.Second}
+	dial := d.DialContext
+	if t.dial != "" {
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			return d.DialContext(ctx, network, net.JoinHostPort(t.dial, port))
+		}
+	}
+	return &keenClient{base: strings.TrimRight(t.base, "/"), login: login, pass: pass,
 		hc: &http.Client{Timeout: timeout, Jar: jar,
-			// Роутер внутри туннеля: прокси из окружения сюда не нужен. Сертификат у Keenetic свой,
-			// самоподписанный, и проверять его незачем: адрес 10.87.1.x в туннеле может быть только
+			// Роутер внутри туннеля: прокси из окружения сюда не нужен. Сертификат не проверяется:
+			// по IP он у Keenetic самоподписанный, а адрес 10.87.1.x в туннеле может быть только
 			// у роутера с ключом этого пользователя каскада.
 			Transport: &http.Transport{Proxy: nil, MaxIdleConns: 2, IdleConnTimeout: 30 * time.Second,
-				DialContext:         (&net.Dialer{Timeout: 6 * time.Second}).DialContext,
+				DialContext:         dial,
 				TLSHandshakeTimeout: 8 * time.Second,
 				TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}},
 			// Роутер не должен уводить панель на другой адрес.
@@ -110,13 +128,13 @@ func (k *keenClient) Login(ctx context.Context) error {
 	return nil
 }
 
-// keenConnect входит в роутер по первому адресу, который ответил: обычно HTTPS, потом HTTP.
+// keenConnect входит в роутер по первому адресу, который ответил: по имени KeenDNS, по HTTPS, по HTTP.
 // Keenetic с «ip http security-level public ssl» по HTTP через внешнее подключение отвечает 403.
-func keenConnect(ctx context.Context, bases []string, login, pass string, timeout time.Duration) (*keenClient, error) {
+func keenConnect(ctx context.Context, targets []keenTarget, login, pass string, timeout time.Duration) (*keenClient, error) {
 	var first error
 	forbidden := false
-	for _, b := range bases {
-		k := newKeenClient(b, login, pass, timeout)
+	for _, t := range targets {
+		k := newKeenClient(t, login, pass, timeout)
 		err := k.Login(ctx)
 		if err == nil {
 			return k, nil

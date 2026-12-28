@@ -322,7 +322,7 @@ function renderRouters(d) {
     else if (!st.checked) title.append(el("span", "tag", "Ещё не проверен"));
     else if (st.ok) title.append(el("span", "tag on", "Настроен"));
     else title.append(el("span", "tag off", "Ошибка"));
-    const sub = [x.user + (x.host ? " · " + x.host : ""), st.model || "", st.version ? "KeeneticOS " + st.version : "", st.checked ? "проверен " + when(st.checked) : ""].filter(Boolean).join(" · ");
+    const sub = [x.user + (x.host ? " · " + x.host : ""), x.domain || "", st.model || "", st.version ? "KeeneticOS " + st.version : "", st.checked ? "проверен " + when(st.checked) : ""].filter(Boolean).join(" · ");
     info.append(title, el("div", "router-sub", sub), el("div", "router-sub", ROUTER_MODES[x.mode][0]), el("div", "router-what", routerWhat(x)));
     if (st.ok) {
       const c = [st.domainsCount ? count(st.domainsCount, "сайт", "сайта", "сайтов") : "", st.nets ? count(st.nets, "сеть", "сети", "сетей") : ""].filter(Boolean).join(" и ");
@@ -377,6 +377,7 @@ function openRouter(x) {
   }));
   $("router-user").value = x ? x.user : (free ? free.name : "");
   $("router-login").value = x ? x.login : "";
+  $("router-domain").value = x ? x.domain || "" : "";
   $("router-pass").value = "";
   $("router-pass").required = !x;
   $("router-pass").placeholder = x ? "Не менять" : "";
@@ -400,7 +401,7 @@ $("router-form").onsubmit = async ev => {
   readRouterForm();
   const body = {
     id: routerEdit ? routerEdit.id : "", name: $("router-name").value, user: $("router-user").value,
-    login: $("router-login").value.trim(), password: $("router-pass").value, mode: routerMode, isp: $("router-isp").value,
+    login: $("router-login").value.trim(), password: $("router-pass").value, domain: $("router-domain").value.trim(), mode: routerMode, isp: $("router-isp").value,
     direct: routerLists.all, via: routerLists.only,
   };
   const sb = $("router-form").querySelector("button[type=submit]");

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -207,7 +209,7 @@ func syncFake(t *testing.T, host string, r *Router, lists map[string]svcList, re
 	// Интерфейс каскада ищется по адресу роутера в туннеле, а ходим на адрес имитации.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return syncRouterAt(ctx, r, []string{"http://" + host}, "10.87.1.2", lists, remove)
+	return syncRouterAt(ctx, r, []keenTarget{{base: "http://" + host}}, "10.87.1.2", lists, remove)
 }
 
 var testLists = map[string]svcList{
@@ -318,11 +320,11 @@ func TestRouterSyncErrors(t *testing.T) {
 
 	// Адрес роутера не совпадает с адресом пользователя каскада.
 	ctx := context.Background()
-	if err := syncRouterAt(ctx, r, []string{"http://" + host}, "10.87.1.9", nil, false); err == nil || !strings.Contains(err.Error(), "10.87.1.9") {
+	if err := syncRouterAt(ctx, r, []keenTarget{{base: "http://" + host}}, "10.87.1.9", nil, false); err == nil || !strings.Contains(err.Error(), "10.87.1.9") {
 		t.Fatalf("чужой адрес: %v", err)
 	}
 	// Роутер недоступен.
-	if err := syncRouterAt(ctx, r, []string{"https://127.0.0.1:1", "http://127.0.0.1:1"}, "10.87.1.2", nil, false); err == nil || !strings.Contains(err.Error(), "не отвечает") {
+	if err := syncRouterAt(ctx, r, routerTargets("", "127.0.0.1:1"), "10.87.1.2", nil, false); err == nil || !strings.Contains(err.Error(), "не отвечает") {
 		t.Fatalf("недоступен: %v", err)
 	}
 }
@@ -424,6 +426,7 @@ func TestRoutersAPI(t *testing.T) {
 		`{"name":"Дом","user":"home","login":"panel","password":"x","mode":"all","direct":{"services":["netflix"]}}`,
 		`{"name":"Дом","user":"home","login":"panel","password":"x","mode":"all","direct":{"custom":["gosuslugi.ru include x"]}}`,
 		`{"name":"Дом","user":"home","login":"panel","password":"x\ny","mode":"all"}`,
+		`{"name":"Дом","user":"home","login":"panel","password":"x","mode":"all","domain":"home keenetic.pro"}`,
 	}
 	for _, b := range bad {
 		if c := do(h, "POST", "/secret/api/routers", b, xhr, ck).Code; c != 400 {
@@ -439,7 +442,7 @@ func TestRoutersAPI(t *testing.T) {
 		t.Fatalf("тот же пользователь: %d", c)
 	}
 	// Пароль не отдаётся браузеру, а без нового пароля остаётся прежний.
-	upd := `{"id":"` + created.ID + `","name":"Дача","user":"home","login":"panel","password":"","mode":"only","via":{"services":["youtube"]}}`
+	upd := `{"id":"` + created.ID + `","name":"Дача","user":"home","login":"panel","password":"","mode":"only","domain":" Home.Keenetic.PRO. ","via":{"services":["youtube"]}}`
 	if c := do(h, "POST", "/secret/api/routers", upd, xhr, ck).Code; c != 200 {
 		t.Fatalf("изменение: %d", c)
 	}
@@ -451,7 +454,7 @@ func TestRoutersAPI(t *testing.T) {
 		t.Fatalf("ответ: %s", body)
 	}
 	x, _ := a.routers().get(created.ID)
-	if x.Password != "s3cret" || x.Mode != "only" || strings.Join(x.Direct.Custom, ",") != "" || strings.Join(x.Via.Services, ",") != "youtube" {
+	if x.Password != "s3cret" || x.Mode != "only" || x.Domain != "home.keenetic.pro" || strings.Join(x.Direct.Custom, ",") != "" || strings.Join(x.Via.Services, ",") != "youtube" {
 		t.Fatalf("сохранено: %+v", x)
 	}
 	st, _ := os.Stat(filepath.Join(a.cfg.State, "panel", "routers.json"))
@@ -482,20 +485,52 @@ func TestRouterHTTPS(t *testing.T) {
 	t.Cleanup(plain.Close)
 	ctx := context.Background()
 	r := &Router{Login: "panel", Password: "s3cret", Mode: "all", Direct: RList{Custom: []string{"109.207.0.0/20"}}}
-	if err := syncRouterAt(ctx, r, []string{tlsSrv.URL, plain.URL}, "10.87.1.2", nil, false); err != nil {
+	if err := syncRouterAt(ctx, r, []keenTarget{{base: tlsSrv.URL}, {base: plain.URL}}, "10.87.1.2", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(f.routeSet(), " ") != "109.207.0.0/20|PPPoE0" {
 		t.Fatalf("по HTTPS: %v", f.routeSet())
 	}
 	// HTTPS закрыт межсетевым экраном, HTTP отвечает 403: подсказка про порт 443.
-	err := syncRouterAt(ctx, r, []string{"https://127.0.0.1:1", plain.URL}, "10.87.1.2", nil, false)
+	err := syncRouterAt(ctx, r, []keenTarget{{base: "https://127.0.0.1:1"}, {base: plain.URL}}, "10.87.1.2", nil, false)
 	if err == nil || !strings.Contains(err.Error(), "порт назначения 443") {
 		t.Fatalf("подсказка про HTTPS: %v", err)
 	}
 	// Неверный пароль по HTTPS не ведёт к попытке по HTTP.
 	r.Password = "wrong"
-	if err := syncRouterAt(ctx, r, []string{tlsSrv.URL, plain.URL}, "10.87.1.2", nil, false); err == nil || !strings.Contains(err.Error(), "логин или пароль") {
+	if err := syncRouterAt(ctx, r, []keenTarget{{base: tlsSrv.URL}, {base: plain.URL}}, "10.87.1.2", nil, false); err == nil || !strings.Contains(err.Error(), "логин или пароль") {
 		t.Fatalf("неверный пароль: %v", err)
+	}
+}
+
+// По имени KeenDNS: в TLS уходит имя, а соединение идёт на адрес роутера в туннеле.
+func TestRouterKeenDNS(t *testing.T) {
+	f := newFakeKeen()
+	var mu sync.Mutex
+	var sni []string
+	srv := httptest.NewUnstartedServer(f)
+	srv.TLS = &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		mu.Lock()
+		sni = append(sni, h.ServerName)
+		mu.Unlock()
+		if h.ServerName != "home.keenetic.pro" {
+			return nil, fmt.Errorf("unrecognized name")
+		}
+		return nil, nil
+	}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "https://"))
+	targets := []keenTarget{{base: "https://home.keenetic.pro:" + port, dial: "127.0.0.1"}}
+	r := &Router{Login: "panel", Password: "s3cret", Mode: "all", Domain: "home.keenetic.pro", Direct: RList{Custom: []string{"109.207.0.0/20"}}}
+	if err := syncRouterAt(context.Background(), r, targets, "10.87.1.2", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(sni) == 0 || sni[0] != "home.keenetic.pro" || strings.Join(f.routeSet(), " ") != "109.207.0.0/20|PPPoE0" {
+		t.Fatalf("SNI %v, маршруты %v", sni, f.routeSet())
+	}
+	got := routerTargets("home.keenetic.pro", "10.87.1.2")
+	if len(got) != 3 || got[0] != (keenTarget{"https://home.keenetic.pro", "10.87.1.2"}) || got[1].base != "https://10.87.1.2" || got[2].base != "http://10.87.1.2" {
+		t.Fatalf("порядок: %+v", got)
 	}
 }
