@@ -207,7 +207,7 @@ func syncFake(t *testing.T, host string, r *Router, lists map[string]svcList, re
 	// Интерфейс каскада ищется по адресу роутера в туннеле, а ходим на адрес имитации.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return syncRouterAt(ctx, r, "http://"+host, "10.87.1.2", lists, remove)
+	return syncRouterAt(ctx, r, []string{"http://" + host}, "10.87.1.2", lists, remove)
 }
 
 var testLists = map[string]svcList{
@@ -318,11 +318,11 @@ func TestRouterSyncErrors(t *testing.T) {
 
 	// Адрес роутера не совпадает с адресом пользователя каскада.
 	ctx := context.Background()
-	if err := syncRouterAt(ctx, r, "http://"+host, "10.87.1.9", nil, false); err == nil || !strings.Contains(err.Error(), "10.87.1.9") {
+	if err := syncRouterAt(ctx, r, []string{"http://" + host}, "10.87.1.9", nil, false); err == nil || !strings.Contains(err.Error(), "10.87.1.9") {
 		t.Fatalf("чужой адрес: %v", err)
 	}
 	// Роутер недоступен.
-	if err := syncRouterAt(ctx, r, "http://127.0.0.1:1", "10.87.1.2", nil, false); err == nil || !strings.Contains(err.Error(), "не отвечает") {
+	if err := syncRouterAt(ctx, r, []string{"https://127.0.0.1:1", "http://127.0.0.1:1"}, "10.87.1.2", nil, false); err == nil || !strings.Contains(err.Error(), "не отвечает") {
 		t.Fatalf("недоступен: %v", err)
 	}
 }
@@ -470,5 +470,32 @@ func TestRoutersAPI(t *testing.T) {
 	}
 	if _, ok := a.routers().get(created.ID); ok {
 		t.Fatal("роутер не удалён")
+	}
+}
+
+// Keenetic с «ip http security-level public ssl»: по HTTP через туннель отвечает 403, по HTTPS пускает.
+func TestRouterHTTPS(t *testing.T) {
+	f := newFakeKeen()
+	tlsSrv := httptest.NewTLSServer(f)
+	t.Cleanup(tlsSrv.Close)
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	t.Cleanup(plain.Close)
+	ctx := context.Background()
+	r := &Router{Login: "panel", Password: "s3cret", Mode: "all", Direct: RList{Custom: []string{"109.207.0.0/20"}}}
+	if err := syncRouterAt(ctx, r, []string{tlsSrv.URL, plain.URL}, "10.87.1.2", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(f.routeSet(), " ") != "109.207.0.0/20|PPPoE0" {
+		t.Fatalf("по HTTPS: %v", f.routeSet())
+	}
+	// HTTPS закрыт межсетевым экраном, HTTP отвечает 403: подсказка про порт 443.
+	err := syncRouterAt(ctx, r, []string{"https://127.0.0.1:1", plain.URL}, "10.87.1.2", nil, false)
+	if err == nil || !strings.Contains(err.Error(), "порт назначения 443") {
+		t.Fatalf("подсказка про HTTPS: %v", err)
+	}
+	// Неверный пароль по HTTPS не ведёт к попытке по HTTP.
+	r.Password = "wrong"
+	if err := syncRouterAt(ctx, r, []string{tlsSrv.URL, plain.URL}, "10.87.1.2", nil, false); err == nil || !strings.Contains(err.Error(), "логин или пароль") {
+		t.Fatalf("неверный пароль: %v", err)
 	}
 }

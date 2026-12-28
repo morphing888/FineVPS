@@ -15,7 +15,7 @@
 set -euo pipefail
 umask 077
 
-VERSION="0.10.0"
+VERSION="0.10.1"
 SELF="$(readlink -f "$0")"
 BIN="/usr/local/sbin/awg-cascade"
 PANEL_BIN="/usr/local/sbin/awg-cascade-panel"

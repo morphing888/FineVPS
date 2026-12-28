@@ -530,23 +530,23 @@ var keenTimeout = 15 * time.Second
 
 // syncRouter приводит роутер к нужному виду. remove: убрать всё, что панель туда добавила.
 func syncRouter(ctx context.Context, r *Router, host string, lists map[string]svcList, remove bool) error {
-	return syncRouterAt(ctx, r, "http://"+host, host, lists, remove)
+	return syncRouterAt(ctx, r, []string{"https://" + host, "http://" + host}, host, lists, remove)
 }
 
-// syncRouterAt: base — куда ходить, host — адрес роутера в туннеле каскада.
-func syncRouterAt(ctx context.Context, r *Router, base, host string, lists map[string]svcList, remove bool) error {
+// syncRouterAt: bases — куда ходить по очереди, host — адрес роутера в туннеле каскада.
+func syncRouterAt(ctx context.Context, r *Router, bases []string, host string, lists map[string]svcList, remove bool) error {
 	st := RStatus{Checked: time.Now().Unix()}
 	defer func() { r.Status = st }()
 	fail := func(err error) error {
 		st.Error = err.Error()
 		var ne net.Error
 		if errors.As(err, &ne) || strings.Contains(err.Error(), "connect") {
-			st.Error = "Роутер не отвечает по туннелю. Проверь, что он подключён к каскаду и что в нём разрешён вход в веб-интерфейс через это подключение"
+			st.Error = "Роутер не отвечает по туннелю. Проверь, что он подключён к каскаду и что в «Межсетевом экране» для подключения к каскаду разрешён TCP от 10.87.1.1 на порт 443"
 		}
 		return errors.New(st.Error)
 	}
-	k := newKeenClient(base, r.Login, r.Password, keenTimeout)
-	if err := k.Login(ctx); err != nil {
+	k, err := keenConnect(ctx, bases, r.Login, r.Password, keenTimeout)
+	if err != nil {
 		return fail(err)
 	}
 	ri, err := readRouterInfo(ctx, k)
