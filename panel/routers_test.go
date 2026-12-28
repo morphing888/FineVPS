@@ -40,6 +40,17 @@ type fakeKeen struct {
 	ndw2Tries int
 	n4cn      string
 	n4nonce   string
+
+	addr   string // адрес интерфейса каскада, по умолчанию 10.87.1.2
+	logins int    // удачные входы: о каждом Keenetic присылает уведомление
+	gen    int    // номер сессии; expire() её завершает
+	pings  int
+}
+
+func (f *fakeKeen) expire() {
+	f.mu.Lock()
+	f.gen++
+	f.mu.Unlock()
 }
 
 func newFakeKeen() *fakeKeen {
@@ -50,7 +61,7 @@ func (f *fakeKeen) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	authed := false
-	if c, err := r.Cookie("sess"); err == nil && c.Value == "ok" {
+	if c, err := r.Cookie("sess"); err == nil && c.Value == fmt.Sprintf("ok%d", f.gen) {
 		authed = true
 	}
 	js := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
@@ -131,7 +142,8 @@ func (f *fakeKeen) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "sess", Value: "ok", Path: "/"})
+		f.logins++
+		http.SetCookie(w, &http.Cookie{Name: "sess", Value: fmt.Sprintf("ok%d", f.gen), Path: "/"})
 		return
 	}
 	if !authed {
@@ -140,10 +152,11 @@ func (f *fakeKeen) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/rci/show/version":
+		f.pings++
 		js(map[string]string{"model": "Keenetic Giga", "title": f.title, "release": f.title + ".C.0"})
 	case r.Method == http.MethodGet && r.URL.Path == "/rci/show/interface":
 		js(map[string]map[string]any{
-			"Wireguard0":       {"type": "Wireguard", "description": "Каскад", "address": "10.87.1.2", "connected": "yes", "global": true, "priority": 60000, "defaultgw": f.main == "Wireguard0"},
+			"Wireguard0":       {"type": "Wireguard", "description": "Каскад", "address": f.vpnAddr(), "connected": "yes", "global": true, "priority": 60000, "defaultgw": f.main == "Wireguard0"},
 			"PPPoE0":           {"type": "PPPoE", "description": "Провайдер", "address": "100.64.1.5", "connected": "yes", "global": true, "priority": 50000, "defaultgw": f.main == "PPPoE0"},
 			"GigabitEthernet1": {"type": "GigabitEthernet", "description": "Порт 0", "global": false},
 			"Bridge0":          {"type": "Bridge", "description": "Домашняя сеть", "address": "192.168.1.1"},
@@ -186,6 +199,13 @@ func (f *fakeKeen) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (f *fakeKeen) vpnAddr() string {
+	if f.addr != "" {
+		return f.addr
+	}
+	return "10.87.1.2"
 }
 
 func (f *fakeKeen) apply(c string) string {
@@ -664,5 +684,54 @@ func TestRouterNDW4(t *testing.T) {
 	r.Password = "s3cret"
 	if err := syncFake(t, host, r, nil, false); err != nil || f.ndw2Tries != 1 {
 		t.Fatalf("переход на старую схему: %v, %d", err, f.ndw2Tries)
+	}
+}
+
+// Панель остаётся в роутере залогиненной: повторная проверка без нового входа.
+func TestRouterSession(t *testing.T) {
+	f := newFakeKeen()
+	host := startFake(t, f)
+	f.addr = host
+	st := &routerStore{}
+	r := &Router{ID: "abcd1234", Login: "panel", Password: "s3cret", Mode: "all", Direct: RList{Custom: []string{"109.207.0.0/20"}}}
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if err := st.syncRouter(ctx, r, host, nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.logins != 1 {
+		t.Fatalf("входов %d, а нужен один", f.logins)
+	}
+	// Поддержка сессии — не вход.
+	st.keepSessions(ctx)
+	if f.logins != 1 || st.sessions[r.ID] == nil {
+		t.Fatalf("после поддержки: входов %d", f.logins)
+	}
+	// Роутер забыл сессию: поддержка её отбрасывает, следующая проверка входит заново.
+	f.expire()
+	st.keepSessions(ctx)
+	if st.sessions[r.ID] != nil || f.logins != 1 {
+		t.Fatal("истёкшая сессия не отброшена или был вход")
+	}
+	if err := st.syncRouter(ctx, r, host, nil, false); err != nil || f.logins != 2 {
+		t.Fatalf("новый вход: %v, входов %d", err, f.logins)
+	}
+	// Смена пароля в панели: старая сессия не используется.
+	f.pass, r.Password = "n3w", "n3w"
+	if err := st.syncRouter(ctx, r, host, nil, false); err != nil || f.logins != 3 {
+		t.Fatalf("после смены пароля: %v, входов %d", err, f.logins)
+	}
+	// Неверный пароль: сессия отбрасывается.
+	r.Password = "wrong"
+	f.expire()
+	if err := st.syncRouter(ctx, r, host, nil, false); err == nil || st.sessions[r.ID] != nil {
+		t.Fatalf("неверный пароль: %v, сессия %v", err, st.sessions[r.ID])
+	}
+	// Удаление из роутера тоже отбрасывает сессию.
+	r.Password = "n3w"
+	_ = st.syncRouter(ctx, r, host, nil, false)
+	if err := st.syncRouter(ctx, r, host, nil, true); err != nil || st.sessions[r.ID] != nil {
+		t.Fatalf("удаление: %v", err)
 	}
 }

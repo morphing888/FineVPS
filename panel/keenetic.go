@@ -302,6 +302,12 @@ func (k *keenClient) loginNDW4(ctx context.Context) error {
 	return nil
 }
 
+// Alive: роутер ещё помнит сессию этого клиента. Не вход: на неверную сессию ответит 401.
+func (k *keenClient) Alive(ctx context.Context) bool {
+	code, _, _, err := k.do(ctx, http.MethodGet, "/auth", nil)
+	return err == nil && code == http.StatusOK
+}
+
 // keenConnect входит в роутер по первому адресу, который ответил: по имени KeenDNS, по HTTPS, по HTTP.
 // Keenetic с «ip http security-level public ssl» по HTTP через внешнее подключение отвечает 403.
 func keenConnect(ctx context.Context, targets []keenTarget, login, pass string, timeout time.Duration) (*keenClient, error) {

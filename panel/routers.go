@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -111,6 +112,20 @@ type routerStore struct {
 	svcMu sync.Mutex
 	svc   []svcName
 	svcAt time.Time
+
+	// Сессии роутеров: панель остаётся в роутере залогиненной, чтобы Keenetic не присылал
+	// уведомление о входе при каждой проверке. Только в памяти; под замком run.
+	sessions map[string]*routerSession
+}
+
+type routerSession struct {
+	k   *keenClient
+	key string // адрес, имя, логин и пароль: при их смене сессия не годится
+}
+
+func sessionKey(r *Router, host string) string {
+	sum := sha256.Sum256([]byte(host + "\x00" + r.Domain + "\x00" + r.Login + "\x00" + r.Password))
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *routerStore) load() []Router {
@@ -533,8 +548,44 @@ func ifaceName(ifaces []keenIface, id string) string {
 var keenTimeout = 15 * time.Second
 
 // syncRouter приводит роутер к нужному виду. remove: убрать всё, что панель туда добавила.
-func syncRouter(ctx context.Context, r *Router, host string, lists map[string]svcList, remove bool) error {
-	return syncRouterAt(ctx, r, routerTargets(r.Domain, host), host, lists, remove)
+// Сессия из прошлой проверки используется, если роутер её ещё помнит: нового входа нет.
+func (s *routerStore) syncRouter(ctx context.Context, r *Router, host string, lists map[string]svcList, remove bool) error {
+	key := sessionKey(r, host)
+	var reuse *keenClient
+	if ss := s.sessions[r.ID]; ss != nil && ss.key == key {
+		reuse = ss.k
+	}
+	k, err := syncRouterWith(ctx, r, routerTargets(r.Domain, host), host, lists, remove, reuse)
+	if s.sessions == nil {
+		s.sessions = map[string]*routerSession{}
+	}
+	switch {
+	case k != nil && !remove:
+		s.sessions[r.ID] = &routerSession{k: k, key: key}
+	case remove || r.Status.AuthFail || err != nil && reuse != nil && k == nil:
+		delete(s.sessions, r.ID)
+	}
+	return err
+}
+
+// keepSessions раз в несколько минут обращается к роутерам с сессией, чтобы она не истекла.
+// Это не вход: если роутер сессию уже забыл, она просто отбрасывается до следующей проверки.
+func (s *routerStore) keepSessions(ctx context.Context) {
+	for id, ss := range s.sessions {
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		var v json.RawMessage
+		err := ss.k.Get(c, "/show/version", &v)
+		cancel()
+		if err != nil {
+			delete(s.sessions, id)
+		}
+	}
+}
+
+func (s *routerStore) dropSession(id string) {
+	s.run.Lock()
+	delete(s.sessions, id)
+	s.run.Unlock()
 }
 
 // routerTargets: сначала имя KeenDNS (соединение всё равно идёт на адрес в туннеле), потом IP.
@@ -548,6 +599,19 @@ func routerTargets(domain, host string) []keenTarget {
 
 // syncRouterAt: targets — куда ходить по очереди, host — адрес роутера в туннеле каскада.
 func syncRouterAt(ctx context.Context, r *Router, targets []keenTarget, host string, lists map[string]svcList, remove bool) error {
+	_, err := syncRouterWith(ctx, r, targets, host, lists, remove, nil)
+	return err
+}
+
+// syncRouterWith: reuse — клиент с сессией из прошлой проверки. Возвращает клиента, вошедшего
+// в роутер (даже если дальше что-то не удалось), чтобы сессию можно было использовать снова.
+func syncRouterWith(ctx context.Context, r *Router, targets []keenTarget, host string, lists map[string]svcList, remove bool, reuse *keenClient) (*keenClient, error) {
+	var k *keenClient
+	err := syncRouterSteps(ctx, r, targets, host, lists, remove, reuse, &k)
+	return k, err
+}
+
+func syncRouterSteps(ctx context.Context, r *Router, targets []keenTarget, host string, lists map[string]svcList, remove bool, reuse *keenClient, out **keenClient) error {
 	st := RStatus{Checked: time.Now().Unix()}
 	defer func() { r.Status = st }()
 	fail := func(err error) error {
@@ -559,10 +623,16 @@ func syncRouterAt(ctx context.Context, r *Router, targets []keenTarget, host str
 		}
 		return errors.New(st.Error)
 	}
-	k, err := keenConnect(ctx, targets, r.Login, r.Password, keenTimeout)
-	if err != nil {
-		return fail(err)
+	var k *keenClient
+	if reuse != nil && reuse.Alive(ctx) {
+		k = reuse
+	} else {
+		var err error
+		if k, err = keenConnect(ctx, targets, r.Login, r.Password, keenTimeout); err != nil {
+			return fail(err)
+		}
 	}
+	*out = k
 	ri, err := readRouterInfo(ctx, k)
 	if err != nil {
 		return fail(err)
@@ -777,7 +847,7 @@ func (a *App) syncRouters(ctx context.Context, ids ...string) {
 			cur.Status = RStatus{Checked: time.Now().Unix(), Error: "Пользователь каскада «" + cur.User + "» не найден: выбери другого"}
 		default:
 			sctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-			err = syncRouter(sctx, &cur, ips[cur.User], lists, false)
+			err = st.syncRouter(sctx, &cur, ips[cur.User], lists, false)
 			cancel()
 		}
 		if err != nil {
@@ -824,12 +894,18 @@ func dueRouters(list []Router, busy map[string]bool, now time.Time) []string {
 func (a *App) watchRouters(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
+	n := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
 			st := a.routers()
+			if n++; n%4 == 0 {
+				st.run.Lock()
+				st.keepSessions(ctx)
+				st.run.Unlock()
+			}
 			st.mu.Lock()
 			ids := dueRouters(st.load(), st.busy, now)
 			st.mu.Unlock()
@@ -1114,7 +1190,7 @@ func (a *App) routerDelete(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("пользователь каскада для роутера не найден")
 		} else {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-			err = syncRouter(ctx, &cur, ip, nil, true)
+			err = st.syncRouter(ctx, &cur, ip, nil, true)
 			cancel()
 		}
 		st.run.Unlock()
@@ -1123,6 +1199,7 @@ func (a *App) routerDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	st.dropSession(id)
 	st.mu.Lock()
 	list := st.load()
 	out := list[:0]
