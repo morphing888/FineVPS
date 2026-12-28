@@ -65,6 +65,7 @@ type RStatus struct {
 	Main       string   `json:"main,omitempty"` // подключение основного маршрута
 	Ifaces     []RIface `json:"ifaces,omitempty"`
 	Domains    bool     `json:"domains"` // прошивка умеет маршруты по доменам
+	AuthFail   bool     `json:"authFail,omitempty"`
 	NetCount   int      `json:"nets"`
 	DomCount   int      `json:"domainsCount"`
 	GroupCount int      `json:"groups"`
@@ -79,6 +80,8 @@ type Router struct {
 	Mode     string   `json:"mode"`
 	ISP      string   `json:"isp"`    // пусто: панель выберет сама
 	Domain   string   `json:"domain"` // имя KeenDNS: по нему роутер пускает по HTTPS
+	Check    int      `json:"check"`  // автопроверка, минут; 0 — выключена
+	Paused   bool     `json:"paused"` // автопроверка приостановлена: роутер не принял пароль
 	Direct   RList    `json:"direct"`
 	Via      RList    `json:"via"`
 	Applied  []string `json:"applied"` // маршруты «сеть|подключение», которые добавила панель
@@ -549,8 +552,9 @@ func syncRouterAt(ctx context.Context, r *Router, targets []keenTarget, host str
 	defer func() { r.Status = st }()
 	fail := func(err error) error {
 		st.Error = err.Error()
+		st.AuthFail = errors.Is(err, errKeenAuth)
 		var ne net.Error
-		if errors.As(err, &ne) || strings.Contains(err.Error(), "connect") {
+		if errors.As(err, &ne) {
 			st.Error = "Роутер не отвечает по туннелю. Проверь, что он подключён к каскаду, что в «Межсетевом экране» для подключения к каскаду разрешён TCP от 10.87.1.1 на порт 443 и что у роутера в панели указано его имя KeenDNS"
 		}
 		return errors.New(st.Error)
@@ -779,7 +783,13 @@ func (a *App) syncRouters(ctx context.Context, ids ...string) {
 		if err != nil {
 			log.Printf("роутер %s: %v", cur.Name, err)
 		}
-		st.update(r.ID, func(x *Router) { x.Status, x.Applied = cur.Status, cur.Applied })
+		st.update(r.ID, func(x *Router) {
+			x.Status, x.Applied = cur.Status, cur.Applied
+			// Неверный пароль: дальше не стучимся, иначе роутер заблокирует вход.
+			if cur.Status.AuthFail {
+				x.Paused = true
+			}
+		})
 		st.mu.Lock()
 		delete(st.busy, r.ID)
 		st.mu.Unlock()
@@ -795,16 +805,37 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-func (a *App) watchRouters(ctx context.Context, every time.Duration) {
-	t := time.NewTimer(time.Minute)
+var checkChoices = map[int]bool{0: true, 5: true, 15: true, 60: true, 360: true, 1440: true}
+
+// dueRouters: роутеры, которым пора на автопроверку.
+func dueRouters(list []Router, busy map[string]bool, now time.Time) []string {
+	var ids []string
+	for _, r := range list {
+		if r.Check <= 0 || r.Paused || busy[r.ID] {
+			continue
+		}
+		if now.Unix()-r.Status.Checked >= int64(r.Check)*60 {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids
+}
+
+func (a *App) watchRouters(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			a.syncRouters(ctx)
-			t.Reset(every)
+		case now := <-t.C:
+			st := a.routers()
+			st.mu.Lock()
+			ids := dueRouters(st.load(), st.busy, now)
+			st.mu.Unlock()
+			if len(ids) > 0 {
+				a.syncRouters(ctx, ids...)
+			}
 		}
 	}
 }
@@ -818,6 +849,8 @@ type routerView struct {
 	Mode   string  `json:"mode"`
 	ISP    string  `json:"isp"`
 	Domain string  `json:"domain"`
+	Check  int     `json:"check"`
+	Paused bool    `json:"paused"`
 	Direct RList   `json:"direct"`
 	Via    RList   `json:"via"`
 	Busy   bool    `json:"busy"`
@@ -832,7 +865,7 @@ func (a *App) routersGet(w http.ResponseWriter, r *http.Request) {
 	views := make([]routerView, 0, len(list))
 	for _, x := range list {
 		views = append(views, routerView{ID: x.ID, Name: x.Name, User: x.User, Host: ips[x.User], Login: x.Login,
-			Mode: x.Mode, ISP: x.ISP, Domain: x.Domain, Direct: x.Direct, Via: x.Via, Busy: st.busy[x.ID], Status: x.Status})
+			Mode: x.Mode, ISP: x.ISP, Domain: x.Domain, Check: x.Check, Paused: x.Paused, Direct: x.Direct, Via: x.Via, Busy: st.busy[x.ID], Status: x.Status})
 	}
 	st.mu.Unlock()
 	type user struct {
@@ -935,6 +968,7 @@ func (a *App) routerSave(w http.ResponseWriter, r *http.Request) {
 		Mode     string `json:"mode"`
 		ISP      string `json:"isp"`
 		Domain   string `json:"domain"`
+		Check    int    `json:"check"`
 		Direct   RList  `json:"direct"`
 		Via      RList  `json:"via"`
 	}
@@ -972,6 +1006,10 @@ func (a *App) routerSave(w http.ResponseWriter, r *http.Request) {
 	req.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.Domain)), ".")
 	if req.Domain != "" && !domainRe.MatchString(req.Domain) {
 		writeErr(w, http.StatusBadRequest, "Имя KeenDNS должно быть вида home.keenetic.pro")
+		return
+	}
+	if !checkChoices[req.Check] {
+		writeErr(w, http.StatusBadRequest, "неверный интервал автопроверки")
 		return
 	}
 	known := map[string]bool{}
@@ -1026,7 +1064,8 @@ func (a *App) routerSave(w http.ResponseWriter, r *http.Request) {
 		idx = len(list) - 1
 	}
 	x := &list[idx]
-	x.Name, x.User, x.Login, x.Mode, x.ISP, x.Domain, x.Direct, x.Via = name, req.User, req.Login, req.Mode, req.ISP, req.Domain, direct, req.Via
+	x.Name, x.User, x.Login, x.Mode, x.ISP, x.Domain, x.Check, x.Direct, x.Via = name, req.User, req.Login, req.Mode, req.ISP, req.Domain, req.Check, direct, req.Via
+	x.Paused = false
 	if req.Password != "" {
 		x.Password = req.Password
 	}
@@ -1049,6 +1088,7 @@ func (a *App) routerSync(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "роутер не найден")
 		return
 	}
+	st.update(id, func(x *Router) { x.Paused = false })
 	st.mu.Lock()
 	st.busy[id] = true
 	st.mu.Unlock()

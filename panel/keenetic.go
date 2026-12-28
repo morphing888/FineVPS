@@ -26,7 +26,7 @@ import (
 )
 
 var (
-	errKeenAuth      = errors.New("роутер не принял логин или пароль")
+	errKeenAuth      = errors.New("роутер не принял логин или пароль. Если пароль верный, вход мог временно заблокироваться после нескольких неудачных попыток: подожди 15 минут")
 	errKeenForbidden = errors.New("роутер не пускает в веб-интерфейс через подключение к каскаду (код 403)")
 	errKeenHTTPS     = errors.New("Роутер пускает в веб-интерфейс через туннель только по HTTPS и по своему имени. Укажи у роутера в панели имя KeenDNS (в Keenetic: «Доменное имя»), а в «Межсетевом экране» для подключения к каскаду разреши TCP, источник 10.87.1.1, порт назначения 443")
 )
@@ -135,7 +135,8 @@ func (k *keenClient) Login(ctx context.Context) error {
 // keenConnect входит в роутер по первому адресу, который ответил: по имени KeenDNS, по HTTPS, по HTTP.
 // Keenetic с «ip http security-level public ssl» по HTTP через внешнее подключение отвечает 403.
 func keenConnect(ctx context.Context, targets []keenTarget, login, pass string, timeout time.Duration) (*keenClient, error) {
-	var first error
+	var first, byName error
+	name := ""
 	forbidden := false
 	for _, t := range targets {
 		k := newKeenClient(t, login, pass, timeout)
@@ -146,6 +147,10 @@ func keenConnect(ctx context.Context, targets []keenTarget, login, pass string, 
 		if errors.Is(err, errKeenAuth) {
 			return nil, err
 		}
+		if t.dial != "" {
+			byName, name = err, strings.TrimPrefix(t.base, "https://")
+			continue
+		}
 		if errors.Is(err, errKeenForbidden) {
 			forbidden = true
 			continue
@@ -155,10 +160,32 @@ func keenConnect(ctx context.Context, targets []keenTarget, login, pass string, 
 			first = err
 		}
 	}
+	if byName != nil {
+		return nil, fmt.Errorf("Вход по имени %s не удался: %s. Проверь имя KeenDNS и что роутер пускает в веб-интерфейс по HTTPS", name, netReason(byName))
+	}
 	if forbidden {
 		return nil, errKeenHTTPS
 	}
 	return nil, first
+}
+
+// netReason: понятная причина сетевой ошибки.
+func netReason(err error) string {
+	s := err.Error()
+	var ne net.Error
+	switch {
+	case errors.Is(err, errKeenForbidden):
+		return "роутер ответил «доступ запрещён» (403)"
+	case errors.As(err, &ne) && ne.Timeout():
+		return "роутер не ответил вовремя"
+	case strings.Contains(s, "connection refused"):
+		return "роутер отклонил соединение"
+	case strings.Contains(s, "connection reset"), strings.Contains(s, "EOF"):
+		return "роутер оборвал соединение"
+	case strings.Contains(s, "tls"), strings.Contains(s, "x509"), strings.Contains(s, "handshake"):
+		return "не получилось защищённое соединение"
+	}
+	return s
 }
 
 func (k *keenClient) Get(ctx context.Context, path string, v any) error {
