@@ -300,6 +300,8 @@ function ifTitle(st, id) {
   const f = (st.ifaces || []).find(i => i.id === id);
   return f && f.name && f.name !== id ? f.name + " (" + id + ")" : id;
 }
+const CHECK_NAMES = { 5: "каждые 5 минут", 15: "каждые 15 минут", 60: "раз в час", 360: "раз в 6 часов", 1440: "раз в сутки" };
+const routerCheck = x => x.check ? "автопроверка " + CHECK_NAMES[x.check] : "автопроверка выключена";
 function routerWhat(x) {
   const l = routerList(x);
   const parts = l.services.map(svcTitle).concat(l.custom);
@@ -323,12 +325,13 @@ function renderRouters(d) {
     else if (st.ok) title.append(el("span", "tag on", "Настроен"));
     else title.append(el("span", "tag off", "Ошибка"));
     const sub = [x.user + (x.host ? " · " + x.host : ""), x.domain || "", st.model || "", st.version ? "KeeneticOS " + st.version : "", st.checked ? "проверен " + when(st.checked) : ""].filter(Boolean).join(" · ");
-    info.append(title, el("div", "router-sub", sub), el("div", "router-sub", ROUTER_MODES[x.mode][0]), el("div", "router-what", routerWhat(x)));
+    info.append(title, el("div", "router-sub", sub), el("div", "router-sub", ROUTER_MODES[x.mode][0] + " · " + routerCheck(x)), el("div", "router-what", routerWhat(x)));
     if (st.ok) {
       const c = [st.domainsCount ? count(st.domainsCount, "сайт", "сайта", "сайтов") : "", st.nets ? count(st.nets, "сеть", "сети", "сетей") : ""].filter(Boolean).join(" и ");
       if (c) info.append(el("div", "router-sub", "В роутере: " + c + " → " + (x.mode === "only" ? "каскад" : "провайдер, " + ifTitle(st, st.isp))));
     }
     if (st.error) info.append(el("p", "router-msg bad", st.error));
+    if (x.paused) info.append(el("p", "router-msg warn", "Автопроверка приостановлена: роутер не принял пароль. Проверь пароль и сохрани его заново или нажми «Применить сейчас»."));
     (st.warn || []).forEach(w => info.append(el("p", "router-msg warn", w)));
     const acts = el("div", "actions");
     acts.append(btn("Применить сейчас", () => routerSync(x)), btn("Изменить", async () => openRouter(x)), btn("Удалить", () => routerDelete(x)));
@@ -378,6 +381,7 @@ function openRouter(x) {
   $("router-user").value = x ? x.user : (free ? free.name : "");
   $("router-login").value = x ? x.login : "";
   $("router-domain").value = x ? x.domain || "" : "";
+  $("router-check").value = String(x ? x.check || 0 : 0);
   $("router-pass").value = "";
   $("router-pass").required = !x;
   $("router-pass").placeholder = x ? "Не менять" : "";
@@ -401,7 +405,7 @@ $("router-form").onsubmit = async ev => {
   readRouterForm();
   const body = {
     id: routerEdit ? routerEdit.id : "", name: $("router-name").value, user: $("router-user").value,
-    login: $("router-login").value.trim(), password: $("router-pass").value, domain: $("router-domain").value.trim(), mode: routerMode, isp: $("router-isp").value,
+    login: $("router-login").value.trim(), password: $("router-pass").value, domain: $("router-domain").value.trim(), check: Number($("router-check").value), mode: routerMode, isp: $("router-isp").value,
     direct: routerLists.all, via: routerLists.only,
   };
   const sb = $("router-form").querySelector("button[type=submit]");

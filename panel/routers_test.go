@@ -288,8 +288,8 @@ func TestRouterSyncErrors(t *testing.T) {
 	f := newFakeKeen()
 	host := startFake(t, f)
 	r := &Router{Login: "panel", Password: "wrong", Mode: "all", Direct: RList{Custom: []string{"gosuslugi.ru"}}}
-	if err := syncFake(t, host, r, nil, false); err == nil || !strings.Contains(r.Status.Error, "логин или пароль") {
-		t.Fatalf("неверный пароль: %v / %q", err, r.Status.Error)
+	if err := syncFake(t, host, r, nil, false); err == nil || !strings.Contains(r.Status.Error, "логин или пароль") || !r.Status.AuthFail {
+		t.Fatalf("неверный пароль: %v / %+v", err, r.Status)
 	}
 
 	r.Password = "s3cret"
@@ -427,6 +427,7 @@ func TestRoutersAPI(t *testing.T) {
 		`{"name":"Дом","user":"home","login":"panel","password":"x","mode":"all","direct":{"custom":["gosuslugi.ru include x"]}}`,
 		`{"name":"Дом","user":"home","login":"panel","password":"x\ny","mode":"all"}`,
 		`{"name":"Дом","user":"home","login":"panel","password":"x","mode":"all","domain":"home keenetic.pro"}`,
+		`{"name":"Дом","user":"home","login":"panel","password":"x","mode":"all","check":7}`,
 	}
 	for _, b := range bad {
 		if c := do(h, "POST", "/secret/api/routers", b, xhr, ck).Code; c != 400 {
@@ -442,7 +443,8 @@ func TestRoutersAPI(t *testing.T) {
 		t.Fatalf("тот же пользователь: %d", c)
 	}
 	// Пароль не отдаётся браузеру, а без нового пароля остаётся прежний.
-	upd := `{"id":"` + created.ID + `","name":"Дача","user":"home","login":"panel","password":"","mode":"only","domain":" Home.Keenetic.PRO. ","via":{"services":["youtube"]}}`
+	a.routers().update(created.ID, func(x *Router) { x.Paused = true })
+	upd := `{"id":"` + created.ID + `","name":"Дача","user":"home","login":"panel","password":"","mode":"only","domain":" Home.Keenetic.PRO. ","check":60,"via":{"services":["youtube"]}}`
 	if c := do(h, "POST", "/secret/api/routers", upd, xhr, ck).Code; c != 200 {
 		t.Fatalf("изменение: %d", c)
 	}
@@ -454,13 +456,23 @@ func TestRoutersAPI(t *testing.T) {
 		t.Fatalf("ответ: %s", body)
 	}
 	x, _ := a.routers().get(created.ID)
-	if x.Password != "s3cret" || x.Mode != "only" || x.Domain != "home.keenetic.pro" || strings.Join(x.Direct.Custom, ",") != "" || strings.Join(x.Via.Services, ",") != "youtube" {
+	if x.Password != "s3cret" || x.Mode != "only" || x.Domain != "home.keenetic.pro" || x.Check != 60 || x.Paused || strings.Join(x.Direct.Custom, ",") != "" || strings.Join(x.Via.Services, ",") != "youtube" {
 		t.Fatalf("сохранено: %+v", x)
 	}
 	st, _ := os.Stat(filepath.Join(a.cfg.State, "panel", "routers.json"))
 	if st.Mode().Perm() != 0o600 {
 		t.Fatalf("права файла: %v", st.Mode())
 	}
+	a.routers().update(created.ID, func(x *Router) { x.Paused = true })
+	if c := do(h, "POST", "/secret/api/routers/"+created.ID+"/sync", "", xhr, ck).Code; c != 200 {
+		t.Fatalf("применить сейчас: %d", c)
+	}
+	if x, _ := a.routers().get(created.ID); x.Paused {
+		t.Fatal("«Применить сейчас» не сняло паузу")
+	}
+	time.Sleep(200 * time.Millisecond)
+	a.routers().run.Lock()
+	a.routers().run.Unlock()
 	if c := do(h, "POST", "/secret/api/routers/zzz/sync", "", xhr, ck).Code; c != 404 {
 		t.Fatalf("чужой номер: %d", c)
 	}
@@ -532,5 +544,29 @@ func TestRouterKeenDNS(t *testing.T) {
 	got := routerTargets("home.keenetic.pro", "10.87.1.2")
 	if len(got) != 3 || got[0] != (keenTarget{"https://home.keenetic.pro", "10.87.1.2"}) || got[1].base != "https://10.87.1.2" || got[2].base != "http://10.87.1.2" {
 		t.Fatalf("порядок: %+v", got)
+	}
+}
+
+func TestDueRouters(t *testing.T) {
+	now := time.Unix(100000, 0)
+	list := []Router{
+		{ID: "off", Check: 0},
+		{ID: "due", Check: 60, Status: RStatus{Checked: now.Unix() - 3600}},
+		{ID: "early", Check: 60, Status: RStatus{Checked: now.Unix() - 3500}},
+		{ID: "never", Check: 1440},
+		{ID: "paused", Check: 5, Paused: true},
+		{ID: "busy", Check: 5},
+	}
+	if got := strings.Join(dueRouters(list, map[string]bool{"busy": true}, now), " "); got != "due never" {
+		t.Fatal(got)
+	}
+}
+
+func TestKeenConnectByNameError(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	t.Cleanup(plain.Close)
+	_, err := keenConnect(context.Background(), []keenTarget{{base: "https://home.keenetic.pro:1", dial: "127.0.0.1"}, {base: plain.URL}}, "x", "y", time.Second)
+	if err == nil || !strings.Contains(err.Error(), "Вход по имени home.keenetic.pro:1 не удался: роутер отклонил соединение") {
+		t.Fatalf("%v", err)
 	}
 }

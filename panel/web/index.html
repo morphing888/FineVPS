@@ -356,7 +356,7 @@
         <div class="card-head">
           <div>
             <h2>Роутеры Keenetic</h2>
-            <p class="hint">Панель проверяет роутеры раз в 5 минут и возвращает свои маршруты, если они пропали</p>
+            <p class="hint">Панель может сама проверять роутеры и возвращать свои маршруты, если они пропали. Как часто, выбирается у каждого роутера</p>
           </div>
           <button id="btn-router-add" class="primary small" type="button">Добавить роутер</button>
         </div>
@@ -663,6 +663,16 @@
     <div id="router-services" class="router-services"></div>
     <label for="router-custom">Свои сайты и сети, по одному в строке</label>
     <textarea id="router-custom" rows="4" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="gosuslugi.ru&#10;109.207.0.0/20"></textarea>
+    <label for="router-check">Автопроверка</label>
+    <select id="router-check">
+      <option value="0">Не проверять, только по кнопке «Применить сейчас»</option>
+      <option value="5">Каждые 5 минут</option>
+      <option value="15">Каждые 15 минут</option>
+      <option value="60">Раз в час</option>
+      <option value="360">Раз в 6 часов</option>
+      <option value="1440">Раз в сутки</option>
+    </select>
+    <p class="hint">Если роутер не примет пароль, автопроверка приостановится, чтобы роутер не заблокировал вход.</p>
     <label for="router-isp">Подключение к провайдеру</label>
     <select id="router-isp"></select>
     <p class="hint">Обычно панель находит его сама. Список подключений появится после первой проверки роутера.</p>
