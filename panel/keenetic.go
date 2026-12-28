@@ -69,9 +69,11 @@ func newKeenClient(t keenTarget, login, pass string, timeout time.Duration) *kee
 				TLSHandshakeTimeout: 8 * time.Second,
 				// Без постквантового ключа (X25519MLKEM768): с ним первое сообщение TLS весит
 				// ~1500 байт и не помещается в один пакет туннеля, а Keenetic ищет имя сайта
-				// в первом пакете и иначе молча отбрасывает соединение.
+				// в первом пакете и иначе молча отбрасывает соединение. P-384 и P-521 нужны:
+				// без них Keenetic отвечает handshake failure. Ключ в приветствии один (X25519),
+				// остальные группы добавляют по 2 байта.
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true,
-					CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}}},
+					CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}}},
 			// Роутер не должен уводить панель на другой адрес.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
