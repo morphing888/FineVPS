@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -169,8 +170,12 @@ func keenConnect(ctx context.Context, targets []keenTarget, login, pass string, 
 	return nil, first
 }
 
-// netReason: понятная причина сетевой ошибки.
+// netReason: понятная причина сетевой ошибки и, для защищённого соединения, её точный текст.
 func netReason(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
 	s := err.Error()
 	var ne net.Error
 	switch {
@@ -183,7 +188,7 @@ func netReason(err error) string {
 	case strings.Contains(s, "connection reset"), strings.Contains(s, "EOF"):
 		return "роутер оборвал соединение"
 	case strings.Contains(s, "tls"), strings.Contains(s, "x509"), strings.Contains(s, "handshake"):
-		return "не получилось защищённое соединение"
+		return "не получилось защищённое соединение (" + s + ")"
 	}
 	return s
 }
