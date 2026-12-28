@@ -77,7 +77,8 @@ type Router struct {
 	Login    string   `json:"login"`
 	Password string   `json:"password"`
 	Mode     string   `json:"mode"`
-	ISP      string   `json:"isp"` // пусто: панель выберет сама
+	ISP      string   `json:"isp"`    // пусто: панель выберет сама
+	Domain   string   `json:"domain"` // имя KeenDNS: по нему роутер пускает по HTTPS
 	Direct   RList    `json:"direct"`
 	Via      RList    `json:"via"`
 	Applied  []string `json:"applied"` // маршруты «сеть|подключение», которые добавила панель
@@ -530,22 +531,31 @@ var keenTimeout = 15 * time.Second
 
 // syncRouter приводит роутер к нужному виду. remove: убрать всё, что панель туда добавила.
 func syncRouter(ctx context.Context, r *Router, host string, lists map[string]svcList, remove bool) error {
-	return syncRouterAt(ctx, r, []string{"https://" + host, "http://" + host}, host, lists, remove)
+	return syncRouterAt(ctx, r, routerTargets(r.Domain, host), host, lists, remove)
 }
 
-// syncRouterAt: bases — куда ходить по очереди, host — адрес роутера в туннеле каскада.
-func syncRouterAt(ctx context.Context, r *Router, bases []string, host string, lists map[string]svcList, remove bool) error {
+// routerTargets: сначала имя KeenDNS (соединение всё равно идёт на адрес в туннеле), потом IP.
+func routerTargets(domain, host string) []keenTarget {
+	var t []keenTarget
+	if domain != "" {
+		t = append(t, keenTarget{base: "https://" + domain, dial: host})
+	}
+	return append(t, keenTarget{base: "https://" + host}, keenTarget{base: "http://" + host})
+}
+
+// syncRouterAt: targets — куда ходить по очереди, host — адрес роутера в туннеле каскада.
+func syncRouterAt(ctx context.Context, r *Router, targets []keenTarget, host string, lists map[string]svcList, remove bool) error {
 	st := RStatus{Checked: time.Now().Unix()}
 	defer func() { r.Status = st }()
 	fail := func(err error) error {
 		st.Error = err.Error()
 		var ne net.Error
 		if errors.As(err, &ne) || strings.Contains(err.Error(), "connect") {
-			st.Error = "Роутер не отвечает по туннелю. Проверь, что он подключён к каскаду и что в «Межсетевом экране» для подключения к каскаду разрешён TCP от 10.87.1.1 на порт 443"
+			st.Error = "Роутер не отвечает по туннелю. Проверь, что он подключён к каскаду, что в «Межсетевом экране» для подключения к каскаду разрешён TCP от 10.87.1.1 на порт 443 и что у роутера в панели указано его имя KeenDNS"
 		}
 		return errors.New(st.Error)
 	}
-	k, err := keenConnect(ctx, bases, r.Login, r.Password, keenTimeout)
+	k, err := keenConnect(ctx, targets, r.Login, r.Password, keenTimeout)
 	if err != nil {
 		return fail(err)
 	}
@@ -807,6 +817,7 @@ type routerView struct {
 	Login  string  `json:"login"`
 	Mode   string  `json:"mode"`
 	ISP    string  `json:"isp"`
+	Domain string  `json:"domain"`
 	Direct RList   `json:"direct"`
 	Via    RList   `json:"via"`
 	Busy   bool    `json:"busy"`
@@ -821,7 +832,7 @@ func (a *App) routersGet(w http.ResponseWriter, r *http.Request) {
 	views := make([]routerView, 0, len(list))
 	for _, x := range list {
 		views = append(views, routerView{ID: x.ID, Name: x.Name, User: x.User, Host: ips[x.User], Login: x.Login,
-			Mode: x.Mode, ISP: x.ISP, Direct: x.Direct, Via: x.Via, Busy: st.busy[x.ID], Status: x.Status})
+			Mode: x.Mode, ISP: x.ISP, Domain: x.Domain, Direct: x.Direct, Via: x.Via, Busy: st.busy[x.ID], Status: x.Status})
 	}
 	st.mu.Unlock()
 	type user struct {
@@ -923,6 +934,7 @@ func (a *App) routerSave(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Mode     string `json:"mode"`
 		ISP      string `json:"isp"`
+		Domain   string `json:"domain"`
 		Direct   RList  `json:"direct"`
 		Via      RList  `json:"via"`
 	}
@@ -955,6 +967,11 @@ func (a *App) routerSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ISP != "" && !keenIfRe.MatchString(req.ISP) {
 		writeErr(w, http.StatusBadRequest, "неверное подключение провайдера")
+		return
+	}
+	req.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.Domain)), ".")
+	if req.Domain != "" && !domainRe.MatchString(req.Domain) {
+		writeErr(w, http.StatusBadRequest, "Имя KeenDNS должно быть вида home.keenetic.pro")
 		return
 	}
 	known := map[string]bool{}
@@ -1009,7 +1026,7 @@ func (a *App) routerSave(w http.ResponseWriter, r *http.Request) {
 		idx = len(list) - 1
 	}
 	x := &list[idx]
-	x.Name, x.User, x.Login, x.Mode, x.ISP, x.Direct, x.Via = name, req.User, req.Login, req.Mode, req.ISP, direct, req.Via
+	x.Name, x.User, x.Login, x.Mode, x.ISP, x.Domain, x.Direct, x.Via = name, req.User, req.Login, req.Mode, req.ISP, req.Domain, direct, req.Via
 	if req.Password != "" {
 		x.Password = req.Password
 	}

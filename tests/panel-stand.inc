@@ -60,12 +60,13 @@ chmod +x "$W/ctl.sh"
 # Роутер Keenetic за пользователем andrey: имитация его интерфейса управления на адресе в туннеле.
 # Как настоящий Keenetic с «ip http security-level public ssl»: HTTPS пускает, HTTP отвечает 403.
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Keenetic" -keyout "$W/keen.key" -out "$W/keen.crt" >/dev/null 2>&1
-in_ns client python3 -I "$HERE/keenetic-stub.py" 10.87.1.2 443 "$W/keen.json" panel s3cret-pass "$W/keen.crt" "$W/keen.key" >"$W/keen.log" 2>&1 &
+in_ns client python3 -I "$HERE/keenetic-stub.py" 10.87.1.2 443 "$W/keen.json" panel s3cret-pass "$W/keen.crt" "$W/keen.key" home.keenetic.pro >"$W/keen.log" 2>&1 &
 KEEN_PID=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do [[ $(ip netns exec entry curl -sk -o /dev/null -w '%{http_code}' --max-time 2 https://10.87.1.2/auth) == 401 ]] && break; sleep 1; done
-t "имитация Keenetic видна с сервера 1 по туннелю" bash -c "ip netns exec entry curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://10.87.1.2/auth | grep -qx 401"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ $(ip netns exec entry curl -sk --resolve home.keenetic.pro:443:10.87.1.2 -o /dev/null -w '%{http_code}' --max-time 2 https://home.keenetic.pro/auth) == 401 ]] && break; sleep 1; done
+t "имитация Keenetic видна с сервера 1 по туннелю" bash -c "ip netns exec entry curl -sk --resolve home.keenetic.pro:443:10.87.1.2 -o /dev/null -w '%{http_code}' --max-time 3 https://home.keenetic.pro/auth | grep -qx 401"
+t "по HTTPS без имени KeenDNS имитация не пускает" bash -c "! ip netns exec entry curl -sk -o /dev/null --max-time 3 https://10.87.1.2/auth"
 t "по HTTP имитация Keenetic не пускает" bash -c "ip netns exec entry curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://10.87.1.2/auth | grep -qx 403"
-[[ $(ip netns exec entry curl -sk -o /dev/null -w '%{http_code}' --max-time 3 https://10.87.1.2/auth) == 401 ]] || { cat "$W/keen.log"; ip netns exec client ss -ltnp; }
+[[ $(ip netns exec entry curl -sk --resolve home.keenetic.pro:443:10.87.1.2 -o /dev/null -w '%{http_code}' --max-time 3 https://home.keenetic.pro/auth) == 401 ]] || { cat "$W/keen.log"; ip netns exec client ss -ltnp; }
 in_ns inet env PANEL_URL="$URL" PANEL_TOKEN="$TOKEN" PANEL_PASS="$PASSW" CTL="$W/ctl.sh" SHOTS="$E2E_SHOTS" NODE_PATH="$(npm root -g 2>/dev/null)" node "$HERE/e2e.js"
 rc=$?
 kill $LOAD_PID $KEEN_PID 2>/dev/null

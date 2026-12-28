@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Имитация интерфейса управления Keenetic для стенда: вход /auth и команды маршрутов /rci/.
 
-Запуск: keenetic-stub.py АДРЕС ПОРТ ФАЙЛ_СОСТОЯНИЯ ЛОГИН ПАРОЛЬ [СЕРТИФИКАТ КЛЮЧ]
+Запуск: keenetic-stub.py АДРЕС ПОРТ ФАЙЛ_СОСТОЯНИЯ ЛОГИН ПАРОЛЬ [СЕРТИФИКАТ КЛЮЧ [ИМЯ]]
 С сертификатом имитация работает как Keenetic с «ip http security-level public ssl»:
 на ПОРТ по HTTPS пускает, а на порт 80 по HTTP отвечает 403.
 После каждой команды состояние пишется в ФАЙЛ_СОСТОЯНИЯ (JSON).
@@ -18,6 +18,7 @@ import threading
 
 ADDR, PORT, STATE, LOGIN, PASSWORD = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 CERT = sys.argv[6:8]
+SNI = sys.argv[8] if len(sys.argv) > 8 else ""
 REALM, CHALLENGE = "Keenetic Viva", "XYZ123"
 lock = threading.Lock()
 st = {"routes": [], "groups": {}, "dns": [], "saves": 0, "commands": [], "main": "Wireguard0"}
@@ -151,6 +152,12 @@ srv = Server((ADDR, PORT), H)
 if CERT:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(*CERT)
+    if SNI:
+        # Как Keenetic: по HTTPS отвечает только со своим именем KeenDNS.
+        def check(sock, name, _ctx):
+            if name != SNI:
+                return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+        ctx.sni_callback = check
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     threading.Thread(target=Server((ADDR, 80), Forbidden).serve_forever, daemon=True).start()
 srv.serve_forever()
