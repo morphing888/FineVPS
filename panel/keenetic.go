@@ -7,13 +7,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/md5"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +29,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/argon2"
 )
 
 var (
@@ -121,16 +128,176 @@ func (k *keenClient) Login(ctx context.Context) error {
 	if code == http.StatusForbidden {
 		return errKeenForbidden
 	}
-	if code != http.StatusUnauthorized || realm == "" || ch == "" {
+	if code != http.StatusUnauthorized || (realm == "" || ch == "") && !offersNDW4(h) {
 		return fmt.Errorf("по этому адресу отвечает не Keenetic (код %d)", code)
+	}
+	// KeeneticOS 5.2 входит по новой схеме x-ndw4-interactive (Argon2id и SHA3). Пароль,
+	// заданный на такой прошивке, старая схема может уже не принимать. Отказ новой схемы
+	// не повторяется старой: это была бы вторая неудачная попытка для защиты от подбора.
+	if offersNDW4(h) {
+		err := k.loginNDW4(ctx)
+		if !errors.Is(err, errNDW4NotStarted) {
+			return err
+		}
+		if code, h, _, err = k.do(ctx, http.MethodGet, "/auth", nil); err != nil {
+			return err
+		}
+		realm, ch = h.Get("X-NDM-Realm"), h.Get("X-NDM-Challenge")
+		if code != http.StatusUnauthorized || realm == "" || ch == "" {
+			return fmt.Errorf("по этому адресу отвечает не Keenetic (код %d)", code)
+		}
 	}
 	code, _, _, err = k.do(ctx, http.MethodPost, "/auth",
 		map[string]string{"login": k.login, "password": keenHash(k.login, realm, ch, k.pass)})
 	if err != nil {
 		return err
 	}
-	if code != http.StatusOK {
+	if code < 200 || code > 299 {
 		return errKeenAuth
+	}
+	return nil
+}
+
+var errNDW4NotStarted = errors.New("роутер не начал вход по схеме x-ndw4")
+
+func offersNDW4(h http.Header) bool {
+	for _, v := range h.Values("Www-Authenticate") {
+		if strings.Contains(strings.ToLower(v), "x-ndw4-interactive") {
+			return true
+		}
+	}
+	return false
+}
+
+// ndw4Fields читает шаг входа из заголовка X-NDM-Data (base64 от JSON).
+func ndw4Fields(code int, h http.Header) (map[string]json.RawMessage, error) {
+	if code != http.StatusUnauthorized && (code < 200 || code > 299) {
+		return nil, errKeenAuth
+	}
+	enc := h.Get("X-NDM-Data")
+	if enc == "" {
+		return nil, errNDW4NotStarted
+	}
+	raw, err := b64(enc)
+	if err != nil {
+		return nil, errKeenAuth
+	}
+	f := map[string]json.RawMessage{}
+	if json.Unmarshal(raw, &f) != nil {
+		return nil, errKeenAuth
+	}
+	for _, key := range []string{"error", "e"} {
+		if v, ok := f[key]; ok {
+			var t string
+			if json.Unmarshal(v, &t) != nil || t != "" {
+				return nil, errKeenAuth
+			}
+		}
+	}
+	return f, nil
+}
+
+func b64(s string) ([]byte, error) {
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.RawStdEncoding.DecodeString(s)
+}
+
+func hmacSHA3(key []byte, msg string) []byte {
+	m := hmac.New(func() hash.Hash { return sha3.New512() }, key)
+	m.Write([]byte(msg))
+	return m.Sum(nil)
+}
+
+// ndw4Num: число из шага входа и его запись как есть (она входит в подписываемое сообщение).
+func ndw4Num(raw json.RawMessage, lo, hi uint64) (string, uint32, bool) {
+	t := strings.Trim(string(raw), `"`)
+	n, err := strconv.ParseUint(t, 10, 32)
+	if err != nil || n < lo || n > hi {
+		return "", 0, false
+	}
+	return t, uint32(n), true
+}
+
+type ndw4Keys struct{ client, stored, server []byte }
+
+func ndw4Derive(pass string, salt []byte, iter, mem uint32) ndw4Keys {
+	salted := argon2.IDKey([]byte(pass), salt, iter, mem, 1, 64)
+	client := hmacSHA3(salted, "NDW4 Interactive Client Key")
+	st := sha3.Sum512(client)
+	return ndw4Keys{client: client, stored: st[:], server: hmacSHA3(salted, "NDW4 Interactive Server Key")}
+}
+
+func (k ndw4Keys) proof(msg string) string {
+	m := hmacSHA3(k.stored, msg)
+	out := make([]byte, len(k.client))
+	for i := range out {
+		out[i] = k.client[i] ^ m[i]
+	}
+	return base64.StdEncoding.EncodeToString(out)
+}
+
+// loginNDW4: вход по схеме x-ndw4-interactive. Роутер присылает соль и параметры Argon2id,
+// панель доказывает знание пароля, роутер подписью доказывает, что пароль знает и он.
+func (k *keenClient) loginNDW4(ctx context.Context) error {
+	nb := make([]byte, 16)
+	if _, err := rand.Read(nb); err != nil {
+		return err
+	}
+	cn := base64.StdEncoding.EncodeToString(nb)
+	code, h, _, err := k.do(ctx, http.MethodPost, "/auth", map[string]string{"login": k.login, "nonce": cn})
+	if err != nil {
+		return err
+	}
+	f, err := ndw4Fields(code, h)
+	if err != nil {
+		return err
+	}
+	var saltB64, nonce string
+	if json.Unmarshal(f["salt"], &saltB64) != nil || json.Unmarshal(f["nonce"], &nonce) != nil || !strings.HasPrefix(nonce, cn) {
+		return errKeenAuth
+	}
+	iterS, iter, ok1 := ndw4Num(f["iter"], 1, 64)
+	memS, mem, ok2 := ndw4Num(f["memcost"], 8, 262144)
+	salt, err := b64(saltB64)
+	if !ok1 || !ok2 || err != nil || len(salt) != 16 {
+		return errKeenAuth
+	}
+	keys := ndw4Derive(k.pass, salt, iter, mem)
+	msg := fmt.Sprintf("login1=%s,nonce1=%s;iter2=%s,memcost2=%s,nonce2=%s,salt2=%s;login3=%s,nonce3=%s",
+		k.login, cn, iterS, memS, nonce, saltB64, k.login, nonce)
+	code, h, _, err = k.do(ctx, http.MethodPost, "/auth", map[string]string{"login": k.login, "nonce": nonce, "proof": keys.proof(msg)})
+	if err != nil {
+		return err
+	}
+	f, err = ndw4Fields(code, h)
+	if err != nil {
+		if errors.Is(err, errNDW4NotStarted) {
+			return errKeenAuth
+		}
+		return err
+	}
+	var sigB64 string
+	sig, serr := []byte(nil), error(nil)
+	if json.Unmarshal(f["signature"], &sigB64) == nil {
+		sig, serr = b64(sigB64)
+	}
+	if sigB64 == "" || serr != nil || !hmac.Equal(sig, hmacSHA3(keys.server, msg)) {
+		return errKeenAuth
+	}
+	code, h, _, err = k.do(ctx, http.MethodPost, "/auth", map[string]string{"login": k.login, "nonce": nonce,
+		"signature-proof": keys.proof(msg + ";signature4=" + sigB64)})
+	if err != nil {
+		return err
+	}
+	if code < 200 || code > 299 {
+		return errKeenAuth
+	}
+	if h.Get("X-NDM-Data") != "" {
+		if _, err := ndw4Fields(code, h); err != nil {
+			return errKeenAuth
+		}
 	}
 	return nil
 }

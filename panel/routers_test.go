@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha3"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -30,6 +33,13 @@ type fakeKeen struct {
 	saves   int
 	cmds    []string
 	failCmd string
+
+	ndw4      bool // вход по схеме x-ndw4-interactive, как KeeneticOS 5.2
+	ndw4Only  bool // старая схема пароль не принимает
+	ndw4Dead  bool // схему объявляет, но шаги не начинает
+	ndw2Tries int
+	n4cn      string
+	n4nonce   string
 }
 
 func newFakeKeen() *fakeKeen {
@@ -49,14 +59,75 @@ func (f *fakeKeen) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if authed {
 				return
 			}
+			if f.ndw4 {
+				w.Header().Add("Www-Authenticate", "x-ndw4-interactive")
+				w.Header().Add("Www-Authenticate", "x-ndw2-interactive")
+			}
 			w.Header().Set("X-NDM-Realm", "Keenetic Giga")
 			w.Header().Set("X-NDM-Challenge", "QWERTY")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		var req struct{ Login, Password string }
+		var req map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Login != f.login || req.Password != keenHash(f.login, "Keenetic Giga", "QWERTY", f.pass) {
+		data := func(v map[string]string, code int) {
+			b, _ := json.Marshal(v)
+			w.Header().Set("X-NDM-Data", base64.StdEncoding.EncodeToString(b))
+			w.WriteHeader(code)
+		}
+		salt := []byte("0123456789abcdef")
+		saltB64 := base64.StdEncoding.EncodeToString(salt)
+		msg := func() string {
+			return fmt.Sprintf("login1=%s,nonce1=%s;iter2=2,memcost2=64,nonce2=%s,salt2=%s;login3=%s,nonce3=%s",
+				f.login, f.n4cn, f.n4nonce, saltB64, f.login, f.n4nonce)
+		}
+		// Сервер проверяет доказательство: clientKey = proof XOR HMAC(stored, msg), sha3(clientKey) == stored.
+		check := func(proof, m string) bool {
+			keys := ndw4Derive(f.pass, salt, 2, 64)
+			p, err := base64.StdEncoding.DecodeString(proof)
+			mac := hmacSHA3(keys.stored, m)
+			if err != nil || len(p) != len(mac) {
+				return false
+			}
+			ck := make([]byte, len(p))
+			for i := range p {
+				ck[i] = p[i] ^ mac[i]
+			}
+			sum := sha3.Sum512(ck)
+			return hmac.Equal(sum[:], keys.stored)
+		}
+		switch {
+		case req["password"] != "":
+			f.ndw2Tries++
+			if f.ndw4Only || req["login"] != f.login || req["password"] != keenHash(f.login, "Keenetic Giga", "QWERTY", f.pass) {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		case f.ndw4 && f.ndw4Dead:
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		case f.ndw4 && req["signature-proof"] != "":
+			keys := ndw4Derive(f.pass, salt, 2, 64)
+			sig := base64.StdEncoding.EncodeToString(hmacSHA3(keys.server, msg()))
+			if req["nonce"] != f.n4nonce || !check(req["signature-proof"], msg()+";signature4="+sig) {
+				data(map[string]string{"error": "denied"}, http.StatusUnauthorized)
+				return
+			}
+		case f.ndw4 && req["proof"] != "":
+			if req["nonce"] != f.n4nonce || !check(req["proof"], msg()) {
+				data(map[string]string{"error": "denied"}, http.StatusUnauthorized)
+				return
+			}
+			keys := ndw4Derive(f.pass, salt, 2, 64)
+			data(map[string]string{"signature": base64.StdEncoding.EncodeToString(hmacSHA3(keys.server, msg()))}, http.StatusUnauthorized)
+			return
+		case f.ndw4 && req["nonce"] != "":
+			f.n4cn, f.n4nonce = req["nonce"], req["nonce"]+"SRVnonce"
+			b, _ := json.Marshal(map[string]any{"salt": saltB64, "nonce": f.n4nonce, "iter": 2, "memcost": "64"})
+			w.Header().Set("X-NDM-Data", base64.StdEncoding.EncodeToString(b))
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		default:
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -568,5 +639,30 @@ func TestKeenConnectByNameError(t *testing.T) {
 	_, err := keenConnect(context.Background(), []keenTarget{{base: "https://home.keenetic.pro:1", dial: "127.0.0.1"}, {base: plain.URL}}, "x", "y", time.Second)
 	if err == nil || !strings.Contains(err.Error(), "Вход по имени home.keenetic.pro:1 не удался: роутер отклонил соединение") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// KeeneticOS 5.2: вход по схеме x-ndw4-interactive.
+func TestRouterNDW4(t *testing.T) {
+	f := newFakeKeen()
+	f.ndw4, f.ndw4Only = true, true
+	host := startFake(t, f)
+	r := &Router{Login: "panel", Password: "s3cret", Mode: "all", Direct: RList{Custom: []string{"109.207.0.0/20"}}}
+	if err := syncFake(t, host, r, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if f.ndw2Tries != 0 || strings.Join(f.routeSet(), " ") != "109.207.0.0/20|PPPoE0" {
+		t.Fatalf("старая схема %d раз, маршруты %v", f.ndw2Tries, f.routeSet())
+	}
+	// Неверный пароль: одна неудачная попытка, без повтора старой схемой.
+	r.Password = "wrong"
+	if err := syncFake(t, host, r, nil, false); err == nil || !r.Status.AuthFail || f.ndw2Tries != 0 {
+		t.Fatalf("неверный пароль: %v, старая схема %d раз", err, f.ndw2Tries)
+	}
+	// Схема объявлена, но не начата: вход по старой.
+	f.ndw4Only, f.ndw4Dead = false, true
+	r.Password = "s3cret"
+	if err := syncFake(t, host, r, nil, false); err != nil || f.ndw2Tries != 1 {
+		t.Fatalf("переход на старую схему: %v, %d", err, f.ndw2Tries)
 	}
 }

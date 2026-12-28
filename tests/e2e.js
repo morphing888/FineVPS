@@ -567,6 +567,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     assert.ok(k.groups["finevps-1"].includes("youtube.com") && k.groups["finevps-1"].includes("googlevideo.com"), JSON.stringify(k.groups));
     assert.ok(!k.groups["finevps-1"].includes("gosuslugi.ru"));
     assert.deepStrictEqual(k.dns.map(d => d.group + " " + d.interface), ["finevps-1 Wireguard0"]);
+    // Окно «Изменить» не затирает выбранное: открыть и закрыть без изменений.
+    await routerRow().getByRole("button", { name: "Изменить" }).click();
+    assert.ok(await pg.locator("#router-services input[value=youtube]").isChecked(), "YouTube снят при открытии окна");
+    await pg.locator("#router-services label", { hasText: "YouTube" }).click();
+    await pg.click("#router-cancel");
+    await routerRow().getByRole("button", { name: "Изменить" }).click();
+    assert.ok(await pg.locator("#router-services input[value=youtube]").isChecked(), "YouTube снят при повторном открытии");
+    await pg.click("#router-cancel");
     const n = k.commands.length;
     await routerRow().getByRole("button", { name: "Применить сейчас" }).click();
     await routerRow().locator(".tag.on").waitFor({ timeout: 30000 });

@@ -345,8 +345,10 @@ function readRouterForm() {
   const custom = $("router-custom").value.split(/[\n,;]+/).map(v => v.trim()).filter(Boolean);
   routerLists[routerMode] = { services, custom };
 }
-function setRouterMode(m) {
-  readRouterForm();
+// read: сохранить выбранное в окне перед сменой режима. При открытии окна не нужно:
+// в нём ещё то, что осталось с прошлого раза, и оно затёрло бы списки роутера.
+function setRouterMode(m, read = true) {
+  if (read) readRouterForm();
   routerMode = m;
   document.querySelectorAll("[data-router-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.routerMode === m)));
   $("router-mode-hint").textContent = ROUTER_MODES[m][1];
@@ -394,7 +396,7 @@ function openRouter(x) {
   const copy = l => ({ services: [...(l ? l.services : [])], custom: [...(l ? l.custom : [])] });
   routerLists = { all: copy(x && x.direct), only: copy(x && x.via) };
   routerMode = x ? x.mode : "all";
-  setRouterMode(routerMode);
+  setRouterMode(routerMode, false);
   $("router-error").hidden = true;
   $("router-dialog").showModal();
 }
