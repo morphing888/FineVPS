@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Имитация интерфейса управления Keenetic для стенда: вход /auth и команды маршрутов /rci/.
 
-Запуск: keenetic-stub.py АДРЕС ПОРТ ФАЙЛ_СОСТОЯНИЯ ЛОГИН ПАРОЛЬ
+Запуск: keenetic-stub.py АДРЕС ПОРТ ФАЙЛ_СОСТОЯНИЯ ЛОГИН ПАРОЛЬ [СЕРТИФИКАТ КЛЮЧ]
+С сертификатом имитация работает как Keenetic с «ip http security-level public ssl»:
+на ПОРТ по HTTPS пускает, а на порт 80 по HTTP отвечает 403.
 После каждой команды состояние пишется в ФАЙЛ_СОСТОЯНИЯ (JSON).
 Хеш пароля считается независимо от панели, по описанию входа в Keenetic:
 sha256(challenge + md5("login:realm:password")).
@@ -10,10 +12,12 @@ import hashlib
 import http.server
 import json
 import socketserver
+import ssl
 import sys
 import threading
 
 ADDR, PORT, STATE, LOGIN, PASSWORD = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+CERT = sys.argv[6:8]
 REALM, CHALLENGE = "Keenetic Viva", "XYZ123"
 lock = threading.Lock()
 st = {"routes": [], "groups": {}, "dns": [], "saves": 0, "commands": [], "main": "Wireguard0"}
@@ -130,5 +134,23 @@ class Server(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+class Forbidden(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(403)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_POST = do_GET
+
+
 dump()
-Server((ADDR, PORT), H).serve_forever()
+srv = Server((ADDR, PORT), H)
+if CERT:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(*CERT)
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=Server((ADDR, 80), Forbidden).serve_forever, daemon=True).start()
+srv.serve_forever()
