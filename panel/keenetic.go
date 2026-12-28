@@ -38,6 +38,9 @@ type keenClient struct {
 	hc    *http.Client
 }
 
+// alpnPad — заполняющий протокол ALPN, чтобы первое сообщение TLS было не короче 512 байт.
+var alpnPad = "x-pad-" + strings.Repeat("0", 234)
+
 // keenTarget: куда ходить. dial — адрес, к которому на самом деле подключаться: по имени
 // KeenDNS роутер отвечает только с этим именем в TLS (SNI), а соединение должно идти по туннелю.
 type keenTarget struct {
@@ -66,11 +69,15 @@ func newKeenClient(t keenTarget, login, pass string, timeout time.Duration) *kee
 			Transport: &http.Transport{Proxy: nil, MaxIdleConns: 2, IdleConnTimeout: 30 * time.Second,
 				DialContext:         dial,
 				TLSHandshakeTimeout: 8 * time.Second,
-				// Без постквантового ключа (X25519MLKEM768): с ним первое сообщение TLS весит
-				// ~1500 байт и не помещается в один пакет туннеля, а Keenetic ищет имя сайта
-				// в первом пакете и иначе молча отбрасывает соединение.
+				// Первое сообщение TLS должно быть от 512 байт до одного пакета туннеля (1240).
+				// Без постквантового ключа (X25519MLKEM768) оно весит ~280 байт, с ним ~1500:
+				// второе не помещается в пакет, а на сообщениях 256–511 байт Keenetic, как и
+				// некоторое другое оборудование, зависает. OpenSSL (и curl) в этом случае
+				// дополняет сообщение до 512 байт расширением padding; в Go его нет, поэтому
+				// добавляется заполняющий протокол ALPN, который сервер просто не выберет.
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true,
-					CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}}},
+					CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+					NextProtos:       []string{"http/1.1", alpnPad}}},
 			// Роутер не должен уводить панель на другой адрес.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }

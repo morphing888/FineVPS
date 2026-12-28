@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "0.10.4"
+const version = "0.10.5"
 
 func main() {
 	if len(os.Args) < 2 {
