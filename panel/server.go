@@ -136,6 +136,7 @@ type App struct {
 
 	routersOnce sync.Once
 	rstore      *routerStore
+	geoCache    geoIndexCache
 }
 
 func NewApp(cfg Config, col *Collector) (*App, error) {
@@ -243,6 +244,11 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("POST /routes/rule/delete", a.auth(a.routeDel))
 	api.HandleFunc("POST /routes/update", a.auth(a.routeUpdate))
 	api.HandleFunc("POST /routes/check", a.auth(a.routeCheck))
+	api.HandleFunc("GET /routes/geo", a.auth(a.geoSearchHandler))
+	api.HandleFunc("POST /routes/geo/fetch", a.auth(a.geoFetchHandler))
+	api.HandleFunc("POST /routes/svc", a.auth(a.routeSvcSave))
+	api.HandleFunc("POST /routes/svc/delete", a.auth(a.routeSvcDelete))
+	api.HandleFunc("POST /routes/catalog/reset", a.auth(a.routeCatalogReset))
 	api.HandleFunc("GET /routers", a.auth(a.routersGet))
 	api.HandleFunc("POST /routers", a.auth(a.routerSave))
 	api.HandleFunc("POST /routers/{id}/sync", a.auth(a.routerSync))

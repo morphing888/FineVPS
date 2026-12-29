@@ -360,10 +360,40 @@ function setRouterMode(m, read = true) {
     cb.value = s.id;
     cb.checked = l.services.includes(s.id);
     lab.append(cb, document.createTextNode(s.name));
+    if (s.updated) lab.append(el("span", "svc-n", svcSize(s)));
     return lab;
   }));
   $("router-custom").value = l.custom.join("\n");
+  routerFit();
 }
+const svcSize = s => [s.domains ? s.domains.toLocaleString("ru-RU") + " дом." : "", s.nets ? s.nets.toLocaleString("ru-RU") + " сет." : ""].filter(Boolean).join(", ") || "пусто";
+// Сколько уйдёт в роутер. Повторы между сервисами не вычитаются, поэтому оценка сверху.
+function routerFit() {
+  const box = $("router-fit");
+  if (!routersData) return null;
+  const ids = [...$("router-services").querySelectorAll("input:checked")].map(i => i.value);
+  let doms = 0, nets = 0;
+  const unknown = [];
+  ids.forEach(id => {
+    const s = routersData.services.find(x => x.id === id);
+    if (!s) return;
+    if (!s.updated) unknown.push(s.name);
+    doms += Math.min(s.domains, routersData.maxDomains);
+    nets += Math.min(s.nets, routersData.maxNets);
+  });
+  $("router-custom").value.split(/[\n,;]+/).map(v => v.trim()).filter(Boolean).forEach(v => {
+    if (/^[0-9.]+(\/[0-9]+)?$/.test(v)) nets++; else doms++;
+  });
+  const over = doms > routersData.maxDomains || nets > routersData.maxNets;
+  box.className = "router-fit" + (over ? " over" : "");
+  box.replaceChildren(document.createTextNode("В роутер: " + count(doms, "домен", "домена", "доменов") + " из " + routersData.maxDomains.toLocaleString("ru-RU") +
+    ", " + count(nets, "сеть", "сети", "сетей") + " из " + routersData.maxNets.toLocaleString("ru-RU")));
+  if (over) box.append(el("span", "", "Не влезет: роутер примет первые " + routersData.maxDomains.toLocaleString("ru-RU") + " доменов и " + routersData.maxNets.toLocaleString("ru-RU") + " сетей, остальное пойдёт как без настройки. Убери большие сервисы или раздели их."));
+  if (unknown.length) box.append(el("span", "", "Списки " + unknown.map(n => "«" + n + "»").join(", ") + " ещё не загружены: их размер станет известен после сохранения."));
+  return { over, doms, nets };
+}
+$("router-services").addEventListener("change", routerFit);
+$("router-custom").addEventListener("input", routerFit);
 document.querySelectorAll("[data-router-mode]").forEach(b => { b.onclick = () => setRouterMode(b.dataset.routerMode); });
 function openRouter(x) {
   if (!routersData) return;
@@ -404,6 +434,9 @@ $("btn-router-add").onclick = () => openRouter(null);
 $("router-cancel").onclick = () => $("router-dialog").close();
 $("router-form").onsubmit = async ev => {
   ev.preventDefault();
+  const fit = routerFit();
+  if (fit && fit.over && !await confirmBox("Не всё влезет в роутер", "Выбрано " + fit.doms.toLocaleString("ru-RU") + " доменов и " + fit.nets.toLocaleString("ru-RU") + " сетей, а роутер вмещает " +
+    routersData.maxDomains.toLocaleString("ru-RU") + " и " + routersData.maxNets.toLocaleString("ru-RU") + ". Лишнее не добавится. Сохранить всё равно?", "Сохранить")) return;
   readRouterForm();
   const body = {
     id: routerEdit ? routerEdit.id : "", name: $("router-name").value, user: $("router-user").value,
@@ -444,7 +477,7 @@ async function routerDelete(x) {
 // ---------- маршруты ----------
 const TARGETS = [["auto", "Как обычно"], ["1", "Сервер 1"], ["2", "Сервер 2"]];
 const targetName = t => t === "1" ? "Сервер 1" : t === "2" ? "Сервер 2" : "Как обычно";
-let ruleTarget = "1", routesBusy = false;
+let ruleTarget = "1", routesBusy = false, routesData = null;
 function count(n, one, few, many) {
   const m10 = n % 10, m100 = n % 100;
   const w = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
@@ -465,6 +498,18 @@ function renderRoutes(d) {
       if (s.error) meta += " · источник не ответил, оставлен прежний список";
     }
     info.append(el("span", "route-meta" + (s.error ? " warn" : ""), meta));
+    if (s.cut) info.append(el("span", "route-meta warn", "Доменов в списках " + s.cut.toLocaleString("ru-RU") + ", в работу взяты первые " + s.domains.toLocaleString("ru-RU")));
+    const acts = el("div", "route-acts");
+    const edit = el("button", "small", "Изменить");
+    edit.type = "button";
+    edit.setAttribute("aria-label", "Изменить сервис " + s.name);
+    edit.onclick = () => openSvc(s);
+    const del = el("button", "small", "Удалить");
+    del.type = "button";
+    del.setAttribute("aria-label", "Удалить сервис " + s.name);
+    del.onclick = () => delSvc(s);
+    acts.append(edit, del);
+    info.append(acts);
     const pills = el("div", "pills");
     pills.setAttribute("role", "group");
     pills.setAttribute("aria-label", "Маршрут: " + s.name);
@@ -478,6 +523,8 @@ function renderRoutes(d) {
     row.append(info, pills);
     return row;
   }));
+  $("catalog-reset-row").hidden = !d.customCatalog;
+  routesData = d;
   const rules = $("rules");
   if (!d.rules.length) rules.replaceChildren(el("li", "empty small-empty", "Своих правил пока нет"));
   else rules.replaceChildren(...d.rules.map(r => {
@@ -552,6 +599,164 @@ $("route-check-form").onsubmit = async ev => {
   btn.disabled = false;
 };
 $("btn-routes-update").onclick = () => routesDo("routes/update", null, "Списки обновлены", "Обновляю списки сервисов, это займёт до минуты");
+
+// ---------- каталог сервисов ----------
+const GEO_NAMES = { runetfreedom: "RuNet Freedom", loyalsoldier: "Loyalsoldier", daniellavrushin: "DanielLavrushin", v2fly: "v2fly" };
+const KIND_NAMES = { site: "сайты", ip: "сети" };
+let svcEdit = null, svcPicked = [], svcCounts = {}, svcTimer = 0, svcGeoPoll = 0;
+// Источник «site:набор:категория», «ip:набор:категория» или старый «категория» / «v2fly:категория» (сайты v2fly).
+function srcParts(t) {
+  const p = t.split(":");
+  if (p.length === 3) return { kind: p[0], source: p[1], name: p[2] };
+  return { kind: "site", source: "v2fly", name: p[p.length - 1], old: true };
+}
+function srcLabel(t) {
+  const p = srcParts(t);
+  return GEO_NAMES[p.source] + " · " + KIND_NAMES[p.kind] + " · " + p.name;
+}
+function srcCount(t, n, other) {
+  const k = srcParts(t).kind;
+  if (n == null) return "";
+  let txt = k === "ip" ? count(n, "сеть", "сети", "сетей") : count(n, "домен", "домена", "доменов");
+  if (other) txt += k === "ip" ? ", IPv6 не берём: " + other.toLocaleString("ru-RU") : ", без масок и шаблонов: " + other.toLocaleString("ru-RU");
+  return txt;
+}
+function renderPicked() {
+  const ul = $("svc-picked");
+  if (!svcPicked.length) { ul.replaceChildren(el("li", "empty", "Найди категорию в каталоге ниже или впиши свои адреса")); return; }
+  ul.replaceChildren(...svcPicked.map(t => {
+    const li = el("li");
+    const c = svcCounts[t];
+    li.append(el("span", "", srcLabel(t)), el("span", "svc-n", c ? srcCount(t, c[0], c[1]) : ""));
+    const b = el("button", "small", "Убрать");
+    b.type = "button";
+    b.setAttribute("aria-label", "Убрать " + srcLabel(t));
+    b.onclick = () => { svcPicked = svcPicked.filter(x => x !== t); renderPicked(); svcSearch(); };
+    li.append(b);
+    return li;
+  }));
+}
+function renderGeoState(d) {
+  const box = $("svc-geo-state");
+  box.replaceChildren();
+  const src = $("svc-src").value;
+  const miss = (d.missing || []).filter(m => !src || m === src);
+  if (d.fetching) { box.textContent = "Скачиваю наборы списков. Набор RuNet Freedom весит около 100 МБ, это займёт минуту-другую."; return; }
+  if (d.fetchError) box.append(el("span", "", "Не все наборы скачались (" + d.fetchError.replace(/\.$/, "") + "). "));
+  if (miss.length) {
+    box.append(document.createTextNode((miss.length === 1 ? "Набор " + GEO_NAMES[miss[0]] + " ещё не скачан. " : "Не скачаны наборы: " + miss.map(m => GEO_NAMES[m]).join(", ") + ". ")));
+    const b = el("button", "small", "Скачать");
+    b.type = "button";
+    b.onclick = async () => {
+      try { await api("routes/geo/fetch", { method: "POST", body: { sources: miss } }); } catch (e) { toast(e.message); }
+      svcSearch();
+    };
+    box.append(b);
+  }
+}
+function renderPopular(d) {
+  const box = $("svc-popular");
+  if ($("svc-q").value.trim()) { box.replaceChildren(); return; }
+  box.replaceChildren(...d.popular.map(g => {
+    const row = el("div");
+    row.append(el("strong", "", g.group));
+    g.services.forEach(x => {
+      const b = el("button", "small", x.Name);
+      b.type = "button";
+      b.onclick = () => {
+        $("svc-q").value = x.Query;
+        if (!$("svc-name").value.trim()) $("svc-name").value = x.Name;
+        svcSearch();
+      };
+      row.append(b);
+    });
+    return row;
+  }));
+}
+async function svcSearch() {
+  clearTimeout(svcGeoPoll);
+  const q = $("svc-q").value.trim(), src = $("svc-src").value;
+  let d;
+  try { d = await api("routes/geo?q=" + encodeURIComponent(q)); } catch (e) { $("svc-geo-state").textContent = e.message; return; }
+  if (!$("svc-dialog").open) return;
+  d.results.forEach(r => { svcCounts[r.kind + ":" + r.source + ":" + r.name] = [r.count, r.other]; });
+  renderGeoState(d);
+  renderPopular(d);
+  renderPicked();
+  const list = q ? d.results.filter(r => !src || r.source === src) : [];
+  const ul = $("svc-results");
+  if (q && !list.length) ul.replaceChildren(el("li", "", d.missing && d.missing.length ? "Ничего не нашлось в скачанных наборах" : "Ничего не нашлось. Попробуй другое слово или «Все наборы»"));
+  else ul.replaceChildren(...list.slice(0, 40).map(r => {
+    const t = r.kind + ":" + r.source + ":" + r.name;
+    const li = el("li");
+    li.append(el("span", "", (src ? "" : r.sourceName + " · ") + KIND_NAMES[r.kind] + " · " + r.name), el("span", "svc-n", srcCount(t, r.count, r.other)));
+    const on = svcPicked.includes(t);
+    const b = el("button", "small", on ? "Добавлено" : "Добавить");
+    b.type = "button";
+    b.disabled = on;
+    b.onclick = () => {
+      svcPicked.push(t);
+      if (!$("svc-name").value.trim()) $("svc-name").value = r.name;
+      renderPicked();
+      b.textContent = "Добавлено";
+      b.disabled = true;
+    };
+    li.append(b);
+    return li;
+  }));
+  if (d.fetching) svcGeoPoll = setTimeout(svcSearch, 3000);
+}
+$("svc-q").oninput = () => { clearTimeout(svcTimer); svcTimer = setTimeout(svcSearch, 250); };
+$("svc-q").onkeydown = ev => { if (ev.key === "Enter") { ev.preventDefault(); svcSearch(); } };
+$("svc-src").onchange = svcSearch;
+function openSvc(s) {
+  svcEdit = s || null;
+  $("svc-title").textContent = s ? "Сервис «" + s.name + "»" : "Новый сервис";
+  $("svc-name").value = s ? s.name : "";
+  $("svc-desc").value = s ? s.desc : "";
+  svcPicked = s && s.sources ? s.sources.split(/\s+/).filter(Boolean) : [];
+  $("svc-asns").value = s ? s.asns : "";
+  $("svc-extra").value = s && s.extra ? s.extra.split(/\s+/).join("\n") : "";
+  $("svc-q").value = "";
+  $("svc-src").value = "runetfreedom";
+  $("svc-results").replaceChildren();
+  $("svc-error").hidden = true;
+  renderPicked();
+  $("svc-dialog").showModal();
+  svcSearch();
+}
+$("btn-svc-add").onclick = () => openSvc(null);
+$("svc-cancel").onclick = () => $("svc-dialog").close();
+$("svc-dialog").addEventListener("close", () => clearTimeout(svcGeoPoll));
+$("svc-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const body = {
+    id: svcEdit ? svcEdit.id : "", name: $("svc-name").value.trim(), desc: $("svc-desc").value.trim(), sources: svcPicked,
+    asns: $("svc-asns").value.split(/[\s,;]+/).filter(Boolean), extra: $("svc-extra").value.split(/[\n,;]+/).map(v => v.trim()).filter(Boolean),
+  };
+  const err = $("svc-error"), sb = $("svc-form").querySelector("button[type=submit]");
+  err.hidden = true;
+  sb.disabled = true;
+  sb.textContent = "Загружаю списки…";
+  try {
+    await api("routes/svc", { method: "POST", body });
+    $("svc-dialog").close();
+    toast(svcEdit ? "Сервис «" + body.name + "» сохранён" : "Сервис «" + body.name + "» добавлен. Выбери для него сервер");
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+  sb.disabled = false;
+  sb.textContent = "Сохранить";
+  try { renderRoutes(await api("routes")); } catch (_) { /* покажет следующий заход */ }
+};
+async function delSvc(s) {
+  const used = routersData ? routersData.routers.filter(x => [...x.direct.services, ...x.via.services].includes(s.id)).map(x => "«" + x.name + "»") : [];
+  const text = "Маршруты сервиса перестанут работать." + (used.length ? " Он выбран в роутерах " + used.join(", ") + ": при следующей проверке они его уберут." : "") + " Стандартный сервис можно вернуть кнопкой «Вернуть стандартные».";
+  if (!await confirmBox("Удалить сервис «" + s.name + "»?", text, "Удалить")) return;
+  routesDo("routes/svc/delete", { id: s.id }, "Сервис «" + s.name + "» удалён");
+}
+$("btn-catalog-reset").onclick = async () => {
+  if (!await confirmBox("Вернуть стандартные сервисы?", "Добавленные сервисы удалятся, изменённые станут как были. Выбор серверов для стандартных сервисов сохранится.", "Вернуть")) return;
+  routesDo("routes/catalog/reset", null, "Стандартные сервисы возвращены", "Возвращаю стандартные сервисы и загружаю их списки");
+};
 
 // ---------- обновления ----------
 let updInfo = null, updWaiting = false;

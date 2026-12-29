@@ -14,7 +14,7 @@ t "Steam: сервер 1 включается" test $rc -eq 0
 t "Steam идёт с сервера 1" test "$(seen $STEAM_IP)" = "$ENTRY_WAN"
 t "сети Steam из RIPEstat" grep -qx 203.0.113.0/24 "$C/steam.nets"
 t "IPv6 и мусор из RIPEstat пропущены" bash -c "! grep -qE ':|999' '$C/steam.nets'"
-t "домены Steam из v2fly" bash -c "grep -qx store.steampowered.com '$C/steam.domains' && grep -qx steamcommunity.com '$C/steam.domains' && ! grep -q bad '$C/steam.domains'"
+t "домены Steam из v2fly, поддомены входят в домен выше" bash -c "grep -qx steampowered.com '$C/steam.domains' && ! grep -qx store.steampowered.com '$C/steam.domains' && grep -qx steamcommunity.com '$C/steam.domains' && ! grep -q bad '$C/steam.domains'"
 t "для доменов включился сервер имён" bash -c "$E route json | grep -q '\"dns\":true'"
 t "российские сайты как прежде" test "$(seen $RU_SITE)" = "$ENTRY_WAN"
 t "зарубежные сайты как прежде" test "$(seen $WORLD_SITE)" = "$EXIT_WAN"
@@ -77,10 +77,57 @@ ok = ok and 'instagram.com' in ig['domains'] and 'www.instagram.com' not in ig['
 sys.exit(0 if ok else 1)"
 t "Instagram для роутера не включает его в каскаде" bash -c "$E route json | python3 -I -c 'import json,sys; s=[x for x in json.load(sys.stdin)[\"services\"] if x[\"id\"]==\"instagram\"][0]; sys.exit(0 if s[\"target\"]==\"auto\" else 1)'"
 t "неизвестный сервис для роутера отклонён" bash -c "! $E route export youtube nosuch >/dev/null 2>&1"
+
+# Редактируемый каталог: сервисы из наборов geosite/geoip.
+NF_IP=192.0.2.200
+svc() { python3 -I -c "import json,sys; d=json.load(sys.stdin); s=[x for x in d['services'] if x['id']=='$1']; print(json.dumps(s[0]) if s else '')"; }
+t "до добавления Netflix идёт через сервер 2" test "$(seen $NF_IP)" = "$EXIT_WAN"
+"${ENT[@]}" route svc-save netflix "Netflix" "Фильмы и сериалы" "site:runetfreedom:netflix ip:runetfreedom:netflix" "" "nf.example https://Www.Extra.example/path 198.18.9.0/24" >"$W/svc1.log" 2>&1; rc=$?
+t "сервис из наборов добавлен" test $rc -eq 0
+"${ENT[@]}" route json >"$W/rj.json"
+t "сервис в каталоге: домены, сети и источники" python3 -I -c "
+import json, sys
+d = json.load(open('$W/rj.json'))
+s = [x for x in d['services'] if x['id'] == 'netflix'][0]
+ok = d['customCatalog'] and s['name'] == 'Netflix' and s['domains'] == 4 and s['nets'] == 2 and s['target'] == 'auto'
+ok = ok and s['sources'] == 'site:runetfreedom:netflix ip:runetfreedom:netflix' and s['extra'] == 'nf.example www.extra.example 198.18.9.0/24'
+ok = ok and not s['error'] and any(g['source'] == 'runetfreedom' and g['kind'] == 'site' and g['updated'] > 0 for g in d['geo'])
+sys.exit(0 if ok else 1)"
+t "ключевые слова, шаблоны и IPv6 из наборов пропущены" bash -c "! grep -qE 'netflix\$|nf\[|:' '$C/netflix.nets' && grep -qx 192.0.2.128/25 '$C/netflix.nets' && ! grep -q '\^' '$C/netflix.domains'"
+"${ENT[@]}" route set netflix 1 >/dev/null 2>&1
+t "Netflix через сервер 1 по сети из geoip" test "$(seen $NF_IP)" = "$ENTRY_WAN"
+t "домены Netflix попали в сервер имён" grep -q 'ipset=/netflix.com/awgc_s_netflixd' "$AWGC_STATE/youtube/dnsmasq.conf"
+"${ENT[@]}" route export netflix >"$W/nfx.json" 2>/dev/null
+t "свой сервис доступен роутерам" python3 -I -c "import json,sys; s=json.load(open('$W/nfx.json'))['services'][0]; sys.exit(0 if 'netflix.com' in s['domains'] and '192.0.2.128/25' in s['nets'] else 1)"
+
+"${ENT[@]}" route svc-save rkn "Список РКН" "Всё заблокированное в России" "site:runetfreedom:ru-blocked ip:runetfreedom:ru-blocked" "" "" >/dev/null 2>&1
+"${ENT[@]}" route set rkn 2 >/dev/null 2>&1; rc=$?
+t "большой список: 70 тысяч сетей в наборе адресов" bash -c "test $rc -eq 0 && in_ns() { ip netns exec \$1 \${@:2}; }; ip netns exec entry ipset list awgc_s_rknn -t | grep -q 'entries: 70000'"
+t "большой список: Netflix по-прежнему через сервер 1" test "$(seen $NF_IP)" = "$ENTRY_WAN"
+
+"${ENT[@]}" route svc-save steam "Steam и Valve" "Игры" "steam" "AS32590" "valvesoftware.com" >/dev/null 2>&1; rc=$?
+t "встроенный сервис можно изменить" bash -c "test $rc -eq 0 && $E route json | grep -q '\"name\":\"Steam и Valve\"'"
+# Steam здесь перекрыт своим правилом для его адреса, поэтому проверяется набор адресов сервиса.
+t "изменённый Steam по-прежнему через сервер 1" bash -c "ip netns exec entry ipset test awgc_s_steamn $STEAM_IP 2>/dev/null && $E route json | grep -q '\"id\":\"steam\",[^}]*\"target\":\"1\"'"
+"${ENT[@]}" route svc-save broken "Сломанный" "" "site:loyalsoldier:netflix" "" "x.example" >"$W/svc2.log" 2>&1; rc=$?
+t "набор не скачался: сервис сохранён, ошибка видна" bash -c "test $rc -eq 0 && grep -q 'источник списков не ответил' '$W/svc2.log' && $E route json | grep -q '\"id\":\"broken\".*\"error\":true'"
+for bad in "youtube|YT||youtube||" "x|Икс||youtube||" "bad1|A|B|C|D|E||" "bad2|Имя|опис|site:evil:x||" "bad3|Имя||v2fly:../etc||" "bad4|Им\"я||steam||" "bad5|Имя||||" "bad6|Имя|||AS12x|" "bad7|Имя||||300.1.1.1"; do
+    IFS='|' read -r i n d sr as ex _ <<<"$bad"
+    if "${ENT[@]}" route svc-save "$i" "$n" "$d" "$sr" "$as" "$ex" >/dev/null 2>&1; then echo "  принято: $bad"; BADOK=1; fi
+done
+t "неверные сервисы отклонены" test -z "${BADOK:-}"
+"${ENT[@]}" route svc-del netflix >/dev/null 2>&1; rc=$?
+t "сервис удалён: Netflix снова через сервер 2" bash -c "test $rc -eq 0 && test \"\$(ip netns exec client curl -s --max-time 5 http://$NF_IP:8080/)\" = $EXIT_WAN"
+t "удалённый сервис: набор адресов убран" bash -c "! ip netns exec entry ipset list awgc_s_netflixn -n >/dev/null 2>&1 && test -z \"\$($E route json | svc_netflix=1 python3 -I -c 'import json,sys; print([x for x in json.load(sys.stdin)[\"services\"] if x[\"id\"]==\"netflix\"] or \"\")')\""
+"${ENT[@]}" route geo-fetch runetfreedom >"$W/gf.log" 2>&1; rc=$?
+t "наборы скачиваются по команде" bash -c "test $rc -eq 0 && grep -q 'RuNet Freedom: site' '$W/gf.log'"
+"${ENT[@]}" route catalog-reset >/dev/null 2>&1; rc=$?
+t "стандартные сервисы вернулись" bash -c "test $rc -eq 0 && $E route json | python3 -I -c 'import json,sys; d=json.load(sys.stdin); ids=[x[\"id\"] for x in d[\"services\"]]; st=[x for x in d[\"services\"] if x[\"id\"]==\"steam\"][0]; sys.exit(0 if not d[\"customCatalog\"] and \"rkn\" not in ids and \"broken\" not in ids and st[\"name\"]==\"Steam\" and st[\"target\"]==\"1\" else 1)'"
+t "после возврата стандартных Steam через сервер 1" bash -c "ip netns exec entry ipset test awgc_s_steamn $STEAM_IP 2>/dev/null && ip netns exec entry iptables -t mangle -C AWGC_PRE -i awgclients -m set --match-set awgc_s_steamn dst -j RETURN"
 "${ENT[@]}" routing >/dev/null 2>&1
 t "после routing правила на месте" test "$(seen $TG_IP)" = "$ENTRY_WAN"
 AWGC_RIPE_URL="file:///nonexistent/@ASN@" AWGC_V2FLY_URL="file:///nonexistent" "${ENT[@]}" route update >/dev/null 2>&1
-t "источники не ответили: прежние списки остались" bash -c "grep -qx 203.0.113.0/24 '$C/steam.nets' && grep -qx store.steampowered.com '$C/steam.domains'"
+t "источники не ответили: прежние списки остались" bash -c "grep -qx 203.0.113.0/24 '$C/steam.nets' && grep -qx steampowered.com '$C/steam.domains'"
 t "источники не ответили: Telegram работает" test "$(seen $TG_IP)" = "$ENTRY_WAN"
 "${ENT[@]}" route del example.org >/dev/null 2>&1
 dns_q example.org >/dev/null

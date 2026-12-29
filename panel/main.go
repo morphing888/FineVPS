@@ -18,11 +18,11 @@ import (
 	"time"
 )
 
-const version = "0.10.8"
+const version = "0.11.0"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "команды: serve, agent, set-password, setup-token, probe, release-asset, version")
+		fmt.Fprintln(os.Stderr, "команды: serve, agent, set-password, setup-token, probe, release-asset, geo, version")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -40,6 +40,8 @@ func main() {
 		cmdProbe(os.Args[2:])
 	case "release-asset":
 		cmdReleaseAsset(os.Args[2:])
+	case "geo":
+		cmdGeo(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, "неизвестная команда:", os.Args[1])
 		os.Exit(2)

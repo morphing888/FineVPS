@@ -310,9 +310,16 @@
       <section class="card">
         <div class="card-head">
           <h2>Сервисы</h2>
-          <button id="btn-routes-update" class="small" type="button">Обновить списки</button>
+          <div class="actions">
+            <button id="btn-svc-add" class="small" type="button">Добавить сервис</button>
+            <button id="btn-routes-update" class="small" type="button">Обновить списки</button>
+          </div>
         </div>
         <div id="routes-services" class="route-list"></div>
+        <div id="catalog-reset-row" class="catalog-reset" hidden>
+          <span class="dim">Список сервисов изменён.</span>
+          <button id="btn-catalog-reset" class="small" type="button">Вернуть стандартные</button>
+        </div>
       </section>
       <div class="grid routes-grid">
         <section class="card col-7">
@@ -663,6 +670,7 @@
     <div id="router-services" class="router-services"></div>
     <label for="router-custom">Свои сайты и сети, по одному в строке</label>
     <textarea id="router-custom" rows="4" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="gosuslugi.ru&#10;109.207.0.0/20"></textarea>
+    <p id="router-fit" class="router-fit" aria-live="polite"></p>
     <label for="router-check">Автопроверка</label>
     <select id="router-check">
       <option value="0">Не проверять, только по кнопке «Применить сейчас»</option>
@@ -680,6 +688,42 @@
     <div class="buttons dialog-buttons">
       <button class="primary" type="submit">Сохранить и применить</button>
       <button id="router-cancel" type="button">Отмена</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="svc-dialog" class="wide-dialog svc-dialog">
+  <form id="svc-form">
+    <h2 id="svc-title">Новый сервис</h2>
+    <label for="svc-name">Название</label>
+    <input id="svc-name" maxlength="40" autocomplete="off" required placeholder="Например, Netflix">
+    <label for="svc-desc">Описание</label>
+    <input id="svc-desc" maxlength="120" autocomplete="off" placeholder="Необязательно">
+    <label>Списки сервиса</label>
+    <ul id="svc-picked" class="svc-picked"></ul>
+    <label for="svc-q">Найти в каталоге</label>
+    <div class="check-row">
+      <input id="svc-q" type="search" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="netflix, telegram, ru-blocked">
+      <select id="svc-src" aria-label="Набор списков">
+        <option value="runetfreedom">RuNet Freedom</option>
+        <option value="loyalsoldier">Loyalsoldier</option>
+        <option value="daniellavrushin">DanielLavrushin</option>
+        <option value="v2fly">v2fly</option>
+        <option value="">Все наборы</option>
+      </select>
+    </div>
+    <div id="svc-geo-state" class="hint"></div>
+    <div id="svc-popular" class="svc-popular"></div>
+    <ul id="svc-results" class="svc-results"></ul>
+    <label for="svc-asns">Номера сетей (AS)</label>
+    <input id="svc-asns" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AS2906 AS40027">
+    <p class="hint">Все адреса компании по реестру RIPE. Номер можно узнать на bgp.he.net.</p>
+    <label for="svc-extra">Свои сайты и сети, по одному в строке</label>
+    <textarea id="svc-extra" rows="3" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="example.com&#10;203.0.113.0/24"></textarea>
+    <p id="svc-error" class="error" role="alert" hidden></p>
+    <div class="buttons dialog-buttons">
+      <button class="primary" type="submit">Сохранить</button>
+      <button id="svc-cancel" type="button">Отмена</button>
     </div>
   </form>
 </dialog>
